@@ -2,7 +2,7 @@ import logging
 import os
 import random
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Generator, Optional, Dict, Any
 import time
 
@@ -29,6 +29,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 urllib3.disable_warnings()
+
+# Highest street number considered real; larger ones are placeholders
+MAX_STREET_NUMBER = 15000
 
 
 
@@ -285,6 +288,9 @@ class ZapNeighborhood:
             feature:
             data_with_outliers:
         """
+        # Nothing scraped (or nothing parsed): there is nothing to clean
+        if self.listings_to_add.empty:
+            return "No listings to clean"
         with self._db_manager.get_connection() as conn:
             filter_conditions = {
                 "neighborhood": self.neighborhood,
@@ -982,9 +988,11 @@ class ZapItem:
         if account_date_str is None:
             return True
         # if account more recent than 30 days
-        account_date = datetime.strptime(account_date_str, "%Y-%m-%dT%H:%M:%SZ")
+        # ISO 8601 in UTC, with or without milliseconds
+        # (e.g. "2026-11-30T21:13:44Z" or "2026-11-30T21:13:44.416Z")
+        account_date = datetime.fromisoformat(account_date_str.replace("Z", "+00:00"))
         # Get the current date
-        current_date = datetime.utcnow()
+        current_date = datetime.now(timezone.utc)
         # Calculate the date 30 days ago
         date_30_days_ago = current_date - timedelta(days=30)
         # Check if the account date is more recent than 30 days ago
@@ -1034,7 +1042,7 @@ class ZapItem:
         """
         Get street name from listing
         """
-        return self._listing_data["link"]["data"]["street"]
+        return self._listing_data.get("link", {}).get("data", {}).get("street") or ""
 
     def get_zip_code(self):
         """
@@ -1183,9 +1191,12 @@ class ZapItem:
 
     def get_listing_title(self):
         """
-        Get the listing title
+        Get the listing title. The API moved it from `listing.title` to
+        `link.title` in late 2026, so both places are checked.
         """
-        return self._listing_data["listing"]["title"]
+        listing = self._listing_data.get("listing", {})
+        link = self._listing_data.get("link", {})
+        return listing.get("title") or link.get("title") or link.get("name") or ""
 
     def get_listing_date(self):
         """
@@ -1196,7 +1207,13 @@ class ZapItem:
         ).date()
 
     def get_update_date(self):
-        return datetime.date(pd.to_datetime(self._listing_data["listing"]["updatedAt"]))
+        """
+        Get the date the listing was last updated. The API stopped sending
+        `updatedAt` in late 2026, so fall back to the creation date.
+        """
+        listing = self._listing_data.get("listing", {})
+        updated_at = listing.get("updatedAt") or listing.get("createdAt")
+        return datetime.date(pd.to_datetime(updated_at))
 
     def get_listing_id(self):
         """
@@ -1218,16 +1235,15 @@ class ZapItem:
         """
         Get the street number of the listing, if it is not available guess one from the zip code
         """
-        assigned_number = self._listing_data["link"]["data"]["streetNumber"]
-        # If assigned number looks like a number, return it
-        if assigned_number.isnumeric():
-            assert (
-                int(assigned_number) >= 0
-            ), f"\t\tStreet number must be greater than or equal to 0, found {assigned_number}"
-            assert (
-                int(assigned_number) <= 15000
-            ), f"\t\tStreet number must be less than or equal to 15000, found {assigned_number}"
+        assigned_number = (
+            self._listing_data.get("link", {}).get("data", {}).get("streetNumber") or ""
+        )
+        # If assigned number looks like a plausible number, return it.
+        # Placeholders such as 99999 are treated as missing and estimated.
+        if assigned_number.isnumeric() and int(assigned_number) <= MAX_STREET_NUMBER:
             return int(assigned_number)
+        if assigned_number.isnumeric():
+            return self.get_random_street_number_from_zipcode()
         # if it is not empty, but not a number, return 13
         elif assigned_number:
             return 13
@@ -1277,6 +1293,16 @@ class ZapItem:
                 street_complement_numbers = [
                     *map(int, re.findall(r"\d+", street_complement))
                 ]
+                # Ranges such as "de 1001 a 99999" use a huge number to mean
+                # "to the end of the street": read them like "ao fim"
+                reaches_end_of_street = any(
+                    n > MAX_STREET_NUMBER for n in street_complement_numbers
+                )
+                street_complement_numbers = [
+                    n for n in street_complement_numbers if n <= MAX_STREET_NUMBER
+                ]
+                if reaches_end_of_street:
+                    street_complement = f"{street_complement} fim"
                 if street_complement_numbers:
                     # If there are two values,
                     # randomly assing one between max and min values
@@ -1338,20 +1364,9 @@ class ZapItem:
         Get latitude, if not available calculate it based on the street address
         """
 
-        latitude = self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get("lat") or self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get(
-            "approximateLat", np.nan
-        )
-        longitude = self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get("lon") or self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get(
-            "approximateLon"
-        )
+        point = self._listing_data.get("listing", {}).get("address", {}).get("point") or {}
+        latitude = point.get("lat") or point.get("approximateLat") or np.nan
+        longitude = point.get("lon") or point.get("approximateLon") or np.nan
         if not (np.isnan(latitude) or np.isnan(longitude)):
             self.precision = "exact"
             # Add some noise to the latitude and longitude

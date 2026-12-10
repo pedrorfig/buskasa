@@ -1,0 +1,2 @@
+-r requirements-etl.txt
+pytest==8.4.2

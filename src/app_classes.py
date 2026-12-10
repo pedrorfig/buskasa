@@ -1,21 +1,47 @@
+import logging
 import math
 import os
-from datetime import datetime
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
-from sqlalchemy import text
-from sqlalchemy.dialects.postgresql import insert
 
-import src.extract as extract
 from src.database import db_manager
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
 mapbox_token = os.environ["MAPBOX_TOKEN"]
+
+
+# Expire the cache so the app picks up each ETL run. Without a TTL it kept
+# serving listings until the app restarted, long after they were deleted.
+@st.cache_data(show_spinner=False, ttl="6h")
+def get_listings(business_type, city):
+    """
+    Get listings with optimized database access
+    """
+    with db_manager.get_connection() as conn:
+        listings = pd.read_sql(
+            """
+            SELECT *
+            FROM fact_listings
+            WHERE price_per_area_in_first_quartile = True
+            AND business_type = %(business_type)s
+            AND city = %(city)s
+            AND unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
+            """,
+            con=conn,
+            index_col="listing_id",
+            params={"business_type": business_type, "city": city},
+        )
+
+    logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
+
+    return listings
 
 
 class App:
@@ -86,7 +112,7 @@ class App:
         Returns:
 
         """
-        self.data = extract.get_listings(
+        self.data = get_listings(
             st.session_state.business_type, st.session_state.city
         )
 

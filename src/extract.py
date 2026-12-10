@@ -1,10 +1,8 @@
 import io
 import os
-import sys
 
 import pandas as pd
 import requests as r
-import streamlit as st
 from dotenv import load_dotenv
 from PIL import Image
 from sqlalchemy import  text
@@ -83,31 +81,6 @@ def create_db_engine(
     logger.warning("create_db_engine is deprecated. Use db_manager.get_engine() instead.")
     return db_manager.get_engine()
 
-@st.cache_data(show_spinner=False)
-def get_listings(business_type, city):
-    """
-    Get listings with optimized database access
-    """
-    with db_manager.get_connection() as conn:
-        listings = pd.read_sql(
-            """
-            SELECT *
-            FROM fact_listings
-            WHERE price_per_area_in_first_quartile = True
-            AND business_type = %(business_type)s
-            AND city = %(city)s
-            AND unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
-            """,
-            con=conn,
-            index_col="listing_id",
-            params={"business_type": business_type, "city": city},
-        )
-
-    logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
-
-    return listings
-
-
 def get_sat_image(min_lat, max_lat, min_lon, max_lon):
     # Define the URL template
     url_template = "https://api.mapbox.com/styles/v1/{username}/{style_id}/static/[{min_lon},{min_lat},{max_lon},{max_lat}]/{width}x{height}@2x?access_token={access_token}"
@@ -139,7 +112,7 @@ def get_sat_image(min_lat, max_lat, min_lon, max_lon):
         # Process the response data
         image = Image.open(io.BytesIO(response.content))
     else:
-        logger.error("API call failed with status code:", response)
+        logger.error(f"Mapbox API call failed with status code {response.status_code}")
         image = None
     return image
 
@@ -270,41 +243,3 @@ def get_unit_subtype(unit_type):
         return "UnitSubType_NONE,TWO_STORY_HOUSE,SINGLE_STOREY_HOUSE,KITNET|TWO_STORY_HOUSE|CONDOMINIUM|VILLAGE_HOUSE"
     else:
         raise ValueError(f"Invalid unit type: {unit_type}")
-
-def get_search_parameters():
-    """
-    Get the search parameters from the command prompt
-    Returns:
-        state (str): State to scrape
-        city (str): City to scrape
-        unit_type (str): Type of construction, APARTMENT or HOME
-        neighborhoods (list): Neighborhoods to scrape
-    """
-
-    neighborhoods = [""]
-    assert len(sys.argv) >= 4, "Please provide at least the following \
-        arguments: state, city, unit and business type"
-    assert sys.argv[3] in ["APARTMENT", "HOME"], \
-        "Unit type must be APARTMENT or HOME"
-    assert sys.argv[4] in ["SALE", "RENTAL"], \
-        "Business type must be either SALE or RENTAL"
-
-    if len(sys.argv) == 5:
-        logger.info(f"Running for {sys.argv[3]} {sys.argv[4]} on all neighborhoods in {sys.argv[1]} - {sys.argv[2]}")
-        neighborhoods = get_neighborhoods_from_city_and_state(sys.argv[1], sys.argv[2])
-    elif len(sys.argv) == 6:
-        logger.info(f"Running for {sys.argv[3]} {sys.argv[4]} at {sys.argv[5]} neighborhoods in {sys.argv[1]} - {sys.argv[2]}")
-        neighborhoods = sys.argv[5].split(",")
-    else:
-        logger.error(
-            f"""Please provide at most 5 search parameters, being the
-            following:state, city, unit type, listing business type and neighborhoods.
-            Received {len(sys.argv)} parameters, which are: {sys.argv}"""
-        )
-        sys.exit(1)
-    
-    unit_type = get_unit_type(sys.argv[3])
-    unit_type_v3 = get_unit_type_v3(sys.argv[3])
-    unit_subtype = get_unit_subtype(sys.argv[3])
-
-    return sys.argv[1], sys.argv[2], unit_type, unit_type_v3, unit_subtype, sys.argv[4], neighborhoods
