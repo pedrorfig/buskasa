@@ -1,6 +1,7 @@
 # ETL pipeline to extract listings from ZAP Imóveis website,
 # process them and save to the database
 import argparse
+import json
 import logging
 import random
 import sys
@@ -23,12 +24,30 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG = Path(__file__).parent / "config" / "searches.yaml"
 
 
+def describe_shape(value, depth=0, max_depth=5):
+    """
+    Describe the structure of an API payload, field names and value types only.
+
+    Used to log what a listing looks like when it fails to parse, without
+    writing its values (advertiser names, phones...) to public CI logs.
+    """
+    if isinstance(value, dict):
+        if depth >= max_depth:
+            return "dict"
+        return {k: describe_shape(v, depth + 1, max_depth) for k, v in value.items()}
+    if isinstance(value, list):
+        if not value:
+            return "list(empty)"
+        return [describe_shape(value[0], depth + 1, max_depth)]
+    return type(value).__name__
+
+
 def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, session_number):
     """
     Scrape every page of one neighbourhood, clean the listings and save them.
 
     Returns:
-        int: Number of listings the search returned, before any cleaning
+        int: Number of listings parsed, before any cleaning
     """
     unit_type = search["unit_type"]
     # Initialize a ZapNeighborhood item that
@@ -57,6 +76,7 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     # Iterate through all pages on a neighborhood, starting from page 0
     page_number = 0
     n_scraped = 0
+    n_failed = 0
     while True:
         logger.info(f"\tGetting page {page_number} on {neighborhood}")
         # Initialize a ZapPage object with data for each page_number searched
@@ -71,8 +91,16 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
             try:
                 item = ZapItem(listing, zap_page)
                 zap_page.add_zap_item(item)
-            except Exception as e:
-                logger.error(e)
+            except Exception:
+                n_failed += 1
+                # Log the first failure in full, with the shape of the
+                # payload, so a change in the API format can be diagnosed
+                # from the workflow logs. Later ones get one line each.
+                if n_failed == 1:
+                    logger.exception("\tCould not parse a listing")
+                    logger.error(f"\tListing structure: {json.dumps(describe_shape(listing))}")
+                else:
+                    logger.error(f"\tCould not parse a listing: {sys.exc_info()[1]!r}")
                 continue
         # Save items to ZapNeighborhood
         zap_neighborhood.append_zap_page(zap_page)
@@ -81,6 +109,8 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
             break
         # Go to next page
         page_number += 1
+    if n_failed:
+        logger.error(f"\t{n_failed} of {n_scraped} listings could not be parsed")
     # Convert output to standard format before saving
     zap_neighborhood.concat_zip_codes()
     zap_neighborhood.concat_listings()
@@ -98,7 +128,7 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     zap_neighborhood.save_traffic_analysis_to_db()
     zap_neighborhood.save_listings_to_db()
     zap_neighborhood.save_zip_codes_to_db()
-    return n_scraped
+    return n_scraped - n_failed
 
 
 def run_search(search, defaults, session_number):
@@ -106,7 +136,7 @@ def run_search(search, defaults, session_number):
     Run one search from the config over all of its neighbourhoods.
 
     Returns:
-        int: Number of listings the search returned, before any cleaning
+        int: Number of listings parsed, before any cleaning
     """
     min_area = search.get("min_area", defaults["min_area"])
     min_price = search.get("min_price", defaults["min_price"])
@@ -121,14 +151,14 @@ def run_search(search, defaults, session_number):
             search["state"], search["city"]
         )
 
-    n_scraped = 0
+    n_parsed = 0
     for neighborhood in neighborhoods:
         neighborhood = neighborhood.strip()
         logger.info(f"Getting listings from neighborhood {neighborhood}")
-        n_scraped += scrape_neighborhood(
+        n_parsed += scrape_neighborhood(
             search, neighborhood, min_area, min_price, max_price, session_number
         )
-    return n_scraped
+    return n_parsed
 
 
 def load_searches(config_path, only=None):
@@ -173,16 +203,16 @@ def main(argv=None):
     for search in searches:
         logger.info(f"Running search {search['id']}")
         try:
-            n_scraped = run_search(search, defaults, session_number)
+            n_parsed = run_search(search, defaults, session_number)
         except Exception:
             logger.exception(f"Search {search['id']} failed")
             results[search["id"]] = "failed"
             continue
-        if n_scraped == 0:
-            logger.error(f"Search {search['id']} returned no listings")
+        if n_parsed == 0:
+            logger.error(f"Search {search['id']} returned no listings that could be parsed")
             results[search["id"]] = "no listings"
             continue
-        results[search["id"]] = f"{n_scraped} listings"
+        results[search["id"]] = f"{n_parsed} listings"
         succeeded_cities.add(search["city"])
 
     # Groupings are relative to the whole city, so they run once per city

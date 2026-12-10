@@ -285,6 +285,9 @@ class ZapNeighborhood:
             feature:
             data_with_outliers:
         """
+        # Nothing scraped (or nothing parsed): there is nothing to clean
+        if self.listings_to_add.empty:
+            return "No listings to clean"
         with self._db_manager.get_connection() as conn:
             filter_conditions = {
                 "neighborhood": self.neighborhood,
