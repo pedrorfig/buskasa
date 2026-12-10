@@ -73,3 +73,18 @@ def test_missing_coordinates_do_not_crash(listing, zap_page):
     del listing["listing"]["address"]["point"]
     item = ZapItem(listing, zap_page)
     assert item.n_nearby_bus_lanes is None
+
+
+@pytest.mark.parametrize(
+    "created", ["2025-11-30T21:13:44.416Z", "2020-01-01T00:00:00Z"]
+)
+def test_account_date_with_or_without_milliseconds(listing, zap_page, created):
+    listing["account"]["createdDate"] = created
+    item = ZapItem(listing, zap_page)
+    assert item.recent_account is False
+
+
+def test_recent_account(listing, zap_page):
+    created = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
+    listing["account"]["createdDate"] = created.strftime("%Y-%m-%dT%H:%M:%S.123Z")
+    assert ZapItem(listing, zap_page).recent_account is True

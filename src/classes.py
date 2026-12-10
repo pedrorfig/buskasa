@@ -2,7 +2,7 @@ import logging
 import os
 import random
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Generator, Optional, Dict, Any
 import time
 
@@ -985,9 +985,11 @@ class ZapItem:
         if account_date_str is None:
             return True
         # if account more recent than 30 days
-        account_date = datetime.strptime(account_date_str, "%Y-%m-%dT%H:%M:%SZ")
+        # ISO 8601 in UTC, with or without milliseconds
+        # (e.g. "2026-11-30T21:13:44Z" or "2026-11-30T21:13:44.416Z")
+        account_date = datetime.fromisoformat(account_date_str.replace("Z", "+00:00"))
         # Get the current date
-        current_date = datetime.utcnow()
+        current_date = datetime.now(timezone.utc)
         # Calculate the date 30 days ago
         date_30_days_ago = current_date - timedelta(days=30)
         # Check if the account date is more recent than 30 days ago
