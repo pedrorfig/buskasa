@@ -1,111 +1,56 @@
-name: Run ETL for main neighborhoods in São Paulo
+name: Update listings (ETL)
 
 on:
   schedule:
-    - cron: '0 15 */7 * *' # At 03:00 every 7 days
+    - cron: '0 6 * * 1' # Every Monday at 06:00 UTC (03:00 in Brasília)
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Run only these search ids from config/searches.yaml, space separated (empty runs all)'
+        required: false
+        default: ''
+
+# Never let two runs write to the database at the same time
+concurrency:
+  group: etl
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  etl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASS: ${{ secrets.DB_PASS }}
+      BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
+      BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
+      # Optional: route ZAP requests through a proxy when this secret is set
+      ZAP_PROXY_URL: ${{ secrets.ZAP_PROXY_URL }}
     steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
 
-      - name: checkout repo content
-        uses: actions/checkout@v4 # checkout the repository content to github runner
-
-      - name: setup python
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
-          python-version: '3.12.10' # install the python version needed
-          
-      - name: install python packages
+          # A minor version, not a patch pin: the runner image only ships some
+          # patch releases, which is what broke this workflow before
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-etl.txt
+
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          
-      - name: Search for real estate apartment listings for sale in São Paulo # run main.py
+          pip install -r requirements-etl.txt
+
+      # Runs every search in config/searches.yaml in one process. A failing
+      # search does not stop the others, but makes this step fail at the end.
+      - name: Scrape listings and update the database
         env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }}
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-        run: python etl.py "São Paulo" "São Paulo" "APARTMENT" "SALE" "Ipiranga,Campo Belo,Brooklin Novo,Butantã,Cidade Jardim,Liberdade,Paraíso,Cerqueira César,Consolação,Sumaré,Bela Vista,Jardins,Higienópolis,Jardim Paulista,Jardim Europa,Jardim América,Vila Mariana,Aclimação,Perdizes,Alto de Pinheiros,Ibirapuera,Itaim Bibi,Moema,Santa Cecília,Pinheiros,Vila Olímpia,República,Pacaembu,Barra Funda,Chácara Klabin,Cambuci,Sumarézinho,Vila Nova Conceição,Jardim Luzitânia,Vila Clementino,Jardim Paulistano"
-
-      - name: Search for real estate apartment listings for rent in São Paulo # run main.py
-        env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }}
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-
-        run: python etl.py "São Paulo" "São Paulo" "APARTMENT" "RENTAL" "Ipiranga,Campo Belo,Brooklin Novo,Butantã,Cidade Jardim,Liberdade,Paraíso,Cerqueira César,Consolação,Sumaré,Bela Vista,Jardins,Higienópolis,Jardim Paulista,Jardim Europa,Jardim América,Vila Mariana,Aclimação,Perdizes,Alto de Pinheiros,Ibirapuera,Itaim Bibi,Moema,Santa Cecília,Pinheiros,Vila Olímpia,República,Pacaembu,Barra Funda,Chácara Klabin,Cambuci,Sumarézinho,Vila Nova Conceição,Jardim Luzitânia,Vila Clementino,Jardim Paulistano"
-
-      - name: Search for real estate house listings for sale in São Paulo # run main.py
-        env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }}
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-
-        run: python etl.py "São Paulo" "São Paulo" "HOME" "SALE" "Ipiranga,Campo Belo,Brooklin Novo,Butantã,Cidade Jardim,Liberdade,Paraíso,Cerqueira César,Consolação,Sumaré,Bela Vista,Jardins,Higienópolis,Jardim Paulista,Jardim Europa,Jardim América,Vila Mariana,Aclimação,Perdizes,Alto de Pinheiros,Ibirapuera,Itaim Bibi,Moema,Santa Cecília,Pinheiros,Vila Olímpia,República,Pacaembu,Barra Funda,Chácara Klabin,Cambuci,Sumarézinho,Vila Nova Conceição,Jardim Luzitânia,Vila Clementino,Jardim Paulistano"
-
-      - name: Search for real estate house listings for rent in São Paulo # run main.py
-        env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }}
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-        run: python etl.py "São Paulo" "São Paulo" "HOME" "RENTAL" "Ipiranga,Campo Belo,Brooklin Novo,Butantã,Cidade Jardim,Liberdade,Paraíso,Cerqueira César,Consolação,Sumaré,Bela Vista,Jardins,Higienópolis,Jardim Paulista,Jardim Europa,Jardim América,Vila Mariana,Aclimação,Perdizes,Alto de Pinheiros,Ibirapuera,Itaim Bibi,Moema,Santa Cecília,Pinheiros,Vila Olímpia,República,Pacaembu,Barra Funda,Chácara Klabin,Cambuci,Sumarézinho,Vila Nova Conceição,Jardim Luzitânia,Vila Clementino,Jardim Paulistano"
-
-
-      - name: Search for real estate apartment listings for sale in Rio de Janeiro # run main.py
-        env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }} 
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-        run: python etl.py "Rio de Janeiro" "Rio de Janeiro" "APARTMENT" "SALE" "Botafogo, Flamengo, Catete, Leblon, Ipanema, Laranjeiras, Gávea, Humaitá, Lagoa, Jardim Botânico, Copacabana, Urca, Leme"
-
-      - name: Search for real estate apartment listings for rent in Rio de Janeiro # run main.py
-        env:
-          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASS: ${{ secrets.DB_PASS }}
-          BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-          BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
-          SCRAPER_APIKEY: ${{ secrets.SCRAPER_APIKEY }}
-          OX_USERNAME: ${{ secrets.OX_USERNAME }}
-          OX_PASSWORD: ${{ secrets.OX_PASSWORD }}
-          OX_PROXY: ${{ secrets.OX_PROXY }}
-
-        run: python etl.py "Rio de Janeiro" "Rio de Janeiro" "APARTMENT" "RENTAL" "Botafogo, Flamengo, Catete, Leblon, Ipanema, Laranjeiras, Gávea, Humaitá, Lagoa, Jardim Botânico, Copacabana, Urca, Leme"
+          ONLY: ${{ inputs.only }}
+        run: |
+          args=()
+          for id in $ONLY; do args+=(--only "$id"); done
+          python etl.py "${args[@]}"

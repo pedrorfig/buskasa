@@ -13,7 +13,7 @@ This repository contains an app that helps future home owners to find the best r
 
 ### Prerequisites
 
-- Python 3.8 or higher
+- Python 3.12
 - pip (Python package installer)
 - Git
 
@@ -34,9 +34,10 @@ python -m venv .venv
 source .venv/bin/activate
 ```
 
-3. Install dependencies:
+3. Install dependencies (`requirements.txt` is the app; `requirements-etl.txt` is the scraper):
 ```bash
 pip install -r requirements.txt
+pip install -r requirements-etl.txt
 ```
 
 4. Set up environment variables:
@@ -58,10 +59,17 @@ To update the property listings database:
 
 1. Make sure your environment variables are properly configured in `.env`
 
-2. Run the ETL pipeline:
+2. Run the ETL pipeline. It runs every search listed in `config/searches.yaml`:
 ```bash
 python etl.py
 ```
+
+To run only some searches, pass their ids:
+```bash
+python etl.py --only sp-apartment-sale --only rj-apartment-rental
+```
+
+The GitHub Actions workflow `.github/workflows/daily_etl.yml` runs it every Monday. It can also be started by hand from the Actions tab, with an optional list of search ids. The run fails if any search errors or returns no listings, so a broken scraper shows up as a failed run.
 
 The script will:
 - Scrape property listings from ZAP Imóveis

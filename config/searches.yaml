@@ -1,0 +1,100 @@
+# Searches run by etl.py. Each entry is scraped in order, in one process.
+# Omit `neighborhoods` to search every neighbourhood of the city
+# (uses the Brasil Aberto API).
+
+defaults:
+  min_area: 30
+  # Prices for SALE; RENTAL searches divide them by 100
+  min_price: 200000
+  max_price: 2000000
+
+neighborhood_lists:
+  sao_paulo: &sao_paulo
+    - Ipiranga
+    - Campo Belo
+    - Brooklin Novo
+    - Butantã
+    - Cidade Jardim
+    - Liberdade
+    - Paraíso
+    - Cerqueira César
+    - Consolação
+    - Sumaré
+    - Bela Vista
+    - Jardins
+    - Higienópolis
+    - Jardim Paulista
+    - Jardim Europa
+    - Jardim América
+    - Vila Mariana
+    - Aclimação
+    - Perdizes
+    - Alto de Pinheiros
+    - Ibirapuera
+    - Itaim Bibi
+    - Moema
+    - Santa Cecília
+    - Pinheiros
+    - Vila Olímpia
+    - República
+    - Pacaembu
+    - Barra Funda
+    - Chácara Klabin
+    - Cambuci
+    - Sumarézinho
+    - Vila Nova Conceição
+    - Jardim Luzitânia
+    - Vila Clementino
+    - Jardim Paulistano
+  rio_de_janeiro: &rio_de_janeiro
+    - Botafogo
+    - Flamengo
+    - Catete
+    - Leblon
+    - Ipanema
+    - Laranjeiras
+    - Gávea
+    - Humaitá
+    - Lagoa
+    - Jardim Botânico
+    - Copacabana
+    - Urca
+    - Leme
+
+searches:
+  - id: sp-apartment-sale
+    state: São Paulo
+    city: São Paulo
+    unit_type: APARTMENT
+    business_type: SALE
+    neighborhoods: *sao_paulo
+  - id: sp-apartment-rental
+    state: São Paulo
+    city: São Paulo
+    unit_type: APARTMENT
+    business_type: RENTAL
+    neighborhoods: *sao_paulo
+  - id: sp-home-sale
+    state: São Paulo
+    city: São Paulo
+    unit_type: HOME
+    business_type: SALE
+    neighborhoods: *sao_paulo
+  - id: sp-home-rental
+    state: São Paulo
+    city: São Paulo
+    unit_type: HOME
+    business_type: RENTAL
+    neighborhoods: *sao_paulo
+  - id: rj-apartment-sale
+    state: Rio de Janeiro
+    city: Rio de Janeiro
+    unit_type: APARTMENT
+    business_type: SALE
+    neighborhoods: *rio_de_janeiro
+  - id: rj-apartment-rental
+    state: Rio de Janeiro
+    city: Rio de Janeiro
+    unit_type: APARTMENT
+    business_type: RENTAL
+    neighborhoods: *rio_de_janeiro
