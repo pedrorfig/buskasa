@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 urllib3.disable_warnings()
 
+# Highest street number considered real; larger ones are placeholders
+MAX_STREET_NUMBER = 15000
+
 
 
 
@@ -1235,15 +1238,12 @@ class ZapItem:
         assigned_number = (
             self._listing_data.get("link", {}).get("data", {}).get("streetNumber") or ""
         )
-        # If assigned number looks like a number, return it
-        if assigned_number.isnumeric():
-            assert (
-                int(assigned_number) >= 0
-            ), f"\t\tStreet number must be greater than or equal to 0, found {assigned_number}"
-            assert (
-                int(assigned_number) <= 15000
-            ), f"\t\tStreet number must be less than or equal to 15000, found {assigned_number}"
+        # If assigned number looks like a plausible number, return it.
+        # Placeholders such as 99999 are treated as missing and estimated.
+        if assigned_number.isnumeric() and int(assigned_number) <= MAX_STREET_NUMBER:
             return int(assigned_number)
+        if assigned_number.isnumeric():
+            return self.get_random_street_number_from_zipcode()
         # if it is not empty, but not a number, return 13
         elif assigned_number:
             return 13
@@ -1293,6 +1293,16 @@ class ZapItem:
                 street_complement_numbers = [
                     *map(int, re.findall(r"\d+", street_complement))
                 ]
+                # Ranges such as "de 1001 a 99999" use a huge number to mean
+                # "to the end of the street": read them like "ao fim"
+                reaches_end_of_street = any(
+                    n > MAX_STREET_NUMBER for n in street_complement_numbers
+                )
+                street_complement_numbers = [
+                    n for n in street_complement_numbers if n <= MAX_STREET_NUMBER
+                ]
+                if reaches_end_of_street:
+                    street_complement = f"{street_complement} fim"
                 if street_complement_numbers:
                     # If there are two values,
                     # randomly assing one between max and min values

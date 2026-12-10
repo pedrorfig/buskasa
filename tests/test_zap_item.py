@@ -88,3 +88,20 @@ def test_recent_account(listing, zap_page):
     created = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
     listing["account"]["createdDate"] = created.strftime("%Y-%m-%dT%H:%M:%S.123Z")
     assert ZapItem(listing, zap_page).recent_account is True
+
+
+@pytest.mark.parametrize(
+    "complement, low, high",
+    [
+        ("de 1001 a 99999 - lado ímpar", 1001, 1101),  # 99999 means "to the end"
+        ("até 99999", 1, 1),  # no usable bound left
+        ("de 200 a 400", 200, 400),
+    ],
+)
+def test_placeholder_street_number_is_estimated(listing, zap_page, complement, low, high):
+    listing["link"]["data"]["streetNumber"] = "99999"
+    zap_page.zap_search.existing_zip_codes = pd.DataFrame(
+        {"complement": [complement]}, index=[listing["listing"]["address"]["zipCode"]]
+    )
+    for _ in range(20):
+        assert low <= ZapItem(listing, zap_page).street_number <= high
