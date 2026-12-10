@@ -17,7 +17,9 @@ logger = logging.getLogger(__name__)
 mapbox_token = os.environ["MAPBOX_TOKEN"]
 
 
-@st.cache_data(show_spinner=False)
+# Expire the cache so the app picks up each ETL run. Without a TTL it kept
+# serving listings until the app restarted, long after they were deleted.
+@st.cache_data(show_spinner=False, ttl="6h")
 def get_listings(business_type, city):
     """
     Get listings with optimized database access
