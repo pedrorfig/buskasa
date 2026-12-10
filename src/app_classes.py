@@ -27,9 +27,14 @@ def get_listings(business_type, city):
     with db_manager.get_connection() as conn:
         listings = pd.read_sql(
             """
-            SELECT *
+            SELECT
+                listing_id, city, neighborhood, location_type, unit_type,
+                bedrooms, total_area_m2, price, condo_fee, price_per_area,
+                green_density_grouped, n_nearby_bus_lanes_grouped, is_remodeled,
+                latitude, longitude, link
             FROM fact_listings
             WHERE price_per_area_in_first_quartile = True
+            AND is_active
             AND business_type = %(business_type)s
             AND city = %(city)s
             AND unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')

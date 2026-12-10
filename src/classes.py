@@ -19,7 +19,15 @@ from sqlalchemy import text
 import src.extract as extract
 import src.transform as transform
 
-from src.database import db_manager, bulk_ops
+from src.database import (
+    bulk_ops,
+    content_hash,
+    data_cache,
+    dataframe_to_records,
+    db_manager,
+    insert_ignoring_duplicates,
+    upsert_listings,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -33,8 +41,29 @@ urllib3.disable_warnings()
 # Highest street number considered real; larger ones are placeholders
 MAX_STREET_NUMBER = 15000
 
+# Listing columns that differ on every scrape even when the listing did not
+# change: coordinates get random noise, estimated street numbers are random,
+# and the flags depend on today's date. They are set when the row is first
+# inserted, and are neither hashed nor overwritten afterwards.
+VOLATILE_LISTING_COLUMNS = (
+    "latitude",
+    "longitude",
+    "street_number",
+    "address",
+    "new_listing",
+    "recent_account",
+)
 
 
+
+
+
+class ScraperBlockedError(Exception):
+    """
+    Cloudflare refused the request (its "Attention Required" page). The block
+    is tied to the machine's IP address, so retrying from the same machine is
+    pointless; the workflow retries from a fresh one instead.
+    """
 
 
 class ZapNeighborhood:
@@ -86,7 +115,6 @@ class ZapNeighborhood:
         # Placeholder for retrieving records on the DB
         self.existing_zip_codes = pd.DataFrame()
         self.listing_ids_to_remove = []
-        self.existing_listing_ids_in_db = None
         self.existing_image_analysis = pd.DataFrame()
         self.existing_traffic_analysis = pd.DataFrame()
         # Placeholder for saving records that aren't currently on the DB
@@ -111,38 +139,6 @@ class ZapNeighborhood:
         # only ever the one selected explicitly via ZAP_PROXY_URL in get_page
         session.trust_env = False
         return session
-
-    def get_existing_ids(self):
-        """
-        Get existing listing ids for the specified conditions with optimized database access
-        """
-        logger.info("\tGetting existing listing ids")
-        with self._db_manager.get_connection() as conn:
-            # Checking for existing listing_ids on the database
-            # according to specified filters
-            filter_conditions = {
-                "neighborhood": self.neighborhood,
-                "city": self.city,
-                "business_type": self.business_type,
-                "min_area": self.min_area,
-                "min_price": self.min_price,
-                "max_price": self.max_price,
-            }
-            listing_id_sql_statement = """
-                SELECT listing_id
-                from fact_listings
-                where
-                    city= %(city)s
-                    and neighborhood = %(neighborhood)s
-                    and business_type = %(business_type)s
-                    and total_area_m2 >= %(min_area)s
-                    and price between %(min_price)s and %(max_price)s
-                """
-            ids = pd.read_sql(
-                listing_id_sql_statement, con=conn, params=filter_conditions
-            )
-            ids_list = [*ids["listing_id"]]
-        self.existing_listing_ids_in_db = ids_list
 
     def concat_zip_codes(self):
         """
@@ -259,7 +255,8 @@ class ZapNeighborhood:
                     city = %(city)s and
                     neighborhood = %(neighborhood)s and
                     business_type = %(business_type)s and
-                    unit_type = %(unit_type)s
+                    unit_type = %(unit_type)s and
+                    is_active
             """
             listings_on_db = pd.read_sql(
                 listingd_on_db_sql_statement, con=conn, params=filter_conditions
@@ -312,7 +309,8 @@ class ZapNeighborhood:
                     unit_type = %(unit_type)s and
                     price >= %(min_price)s and
                     price <= %(max_price)s and
-                    total_area_m2 >= %(min_area)s
+                    total_area_m2 >= %(min_area)s and
+                    is_active
                 """
             listings_on_db = pd.read_sql(
                 listings_on_db_sql_statement, con=conn, params=filter_conditions
@@ -382,8 +380,10 @@ class ZapNeighborhood:
 
     def remove_stale_listings(self):
         """
-        Remove listings that are on the DB but that this search no longer keeps,
-        because they are gone from the website or were filtered out as junk.
+        Deactivate listings that are on the DB but that this search no longer
+        keeps, because they are gone from the website or were filtered out as
+        junk. They are marked inactive rather than deleted, which writes far
+        less; etl.py purges long-inactive rows at the end of the run.
 
         Must run after the search has finished, so that a failed scrape leaves
         the existing rows untouched instead of wiping them.
@@ -409,9 +409,11 @@ class ZapNeighborhood:
             result = conn.execute(
                 text(
                     """
-                    DELETE FROM fact_listings
+                    UPDATE fact_listings
+                    SET is_active = false, deactivated_at = now()
                     WHERE
-                        neighborhood ilike :neighborhood
+                        is_active
+                        and neighborhood ilike :neighborhood
                         and business_type ilike :business_type
                         and city ilike :city
                         and unit_type ilike '%' || :unit_type || '%'
@@ -426,7 +428,7 @@ class ZapNeighborhood:
                     "listings_to_keep": listings_to_keep,
                 },
             )
-            logger.info(f"\t\tDeleted {result.rowcount} stale listings")
+            logger.info(f"\t\tDeactivated {result.rowcount} stale listings")
         return
 
     def get_request_headers(self):
@@ -457,92 +459,73 @@ class ZapNeighborhood:
         return headers
 
     def save_zip_codes_to_db(self):
-        """Save zip codes to database using batch processing with optimized connection"""
+        """Save new zip codes to the database, skipping any already there"""
         logger.info("\tSaving zip codes to database")
         zip_to_add = self.zip_codes_to_add
         # Only new zip codes will be added
         zip_to_add = zip_to_add[~zip_to_add.index.isin(self.existing_zip_codes.index)]
-        if not zip_to_add.empty:
-            with self._db_manager.get_transaction() as conn:
-                # Use chunksize for better memory management
-                zip_to_add.to_sql(
-                    name="dim_zip_code",
-                    con=conn,
-                    if_exists="append",
-                    index=True,
-                    index_label="zip_code",
-                    method="multi",
-                    chunksize=1000,
-                )
+        if zip_to_add.empty:
+            return
+        zip_to_add = zip_to_add[~zip_to_add.index.duplicated()]
+        records = dataframe_to_records(
+            zip_to_add.rename_axis("zip_code").reset_index()[["zip_code", "complement"]]
+        )
+        with self._db_manager.get_transaction() as conn:
+            insert_ignoring_duplicates(conn, "dim_zip_code", records, ["zip_code"])
+        # Keep the cached zip codes current for the rest of the run
+        cached = data_cache.get("all_zip_codes")
+        if cached is not None:
+            data_cache.set(
+                "all_zip_codes", pd.concat([cached, zip_to_add[["complement"]]]), ttl=7200
+            )
 
     def save_traffic_analysis_to_db(self):
-        """Save traffic analysis to database using batch processing with optimized connection"""
+        """Save new traffic analysis cells, skipping cells already stored"""
         logger.info("\tSaving traffic analysis to database")
-        traffic_analysis_to_add = self.traffic_analysis_to_add
-        if not traffic_analysis_to_add.empty:
-            with self._db_manager.get_transaction() as conn:
-                # Use chunksize for better memory management
-                traffic_analysis_to_add.to_sql(
-                    name="fact_traffic_analysis",
-                    con=conn,
-                    if_exists="append",
-                    index=False,
-                    method="multi",
-                    chunksize=1000,
-                )
+        rows = self.traffic_analysis_to_add
+        if rows.empty:
+            return
+        with self._db_manager.get_transaction() as conn:
+            inserted = insert_ignoring_duplicates(
+                conn, "fact_traffic_analysis", dataframe_to_records(rows), ["min_lat", "min_lon"]
+            )
+        logger.info(f"\t\tSaved {inserted} traffic analysis cells")
+        bulk_ops.add_to_cached_analysis("traffic_analysis", rows)
 
     def save_image_analysis_to_db(self):
-        """Save image analysis to database using batch processing with optimized connection"""
-        logger.info("Saving image analysis to database")
-        image_analysis_to_add = self.image_analysis_to_add
-        if not image_analysis_to_add.empty:
-            with self._db_manager.get_transaction() as conn:
-                # Use chunksize for better memory management
-                image_analysis_to_add.to_sql(
-                    name="fact_image_analysis",
-                    con=conn,
-                    if_exists="append",
-                    index=False,
-                    method="multi",
-                    chunksize=1000,
-                )
+        """Save new image analysis cells, skipping cells already stored"""
+        logger.info("\tSaving image analysis to database")
+        rows = self.image_analysis_to_add
+        if rows.empty:
+            return
+        with self._db_manager.get_transaction() as conn:
+            inserted = insert_ignoring_duplicates(
+                conn, "fact_image_analysis", dataframe_to_records(rows), ["min_lat", "min_lon"]
+            )
+        logger.info(f"\t\tSaved {inserted} image analysis cells")
+        bulk_ops.add_to_cached_analysis("image_analysis", rows)
 
     def save_listings_to_db(self):
-        """Save listings to database using batch processing with optimized connection"""
+        """
+        Upsert the listings: insert new ones, and rewrite an existing row only
+        when its content changed. Unchanged listings cost no writes.
+        """
         logger.info("\tSaving records to database")
-        if not self.listings_to_add.empty:
-            with self._db_manager.get_transaction() as conn:
-                # Set listing_id as index
-                listings_to_add = self.listings_to_add.set_index("listing_id")
-
-                # Use single batch delete with ANY operator for better performance
-                listing_ids = list(listings_to_add.index)
-                if listing_ids:
-                    conn.execute(
-                        text(
-                            """
-                            DELETE FROM fact_listings
-                            WHERE listing_id = ANY(:listing_ids)
-                            """
-                        ),
-                        {"listing_ids": listing_ids},
-                    )
-
-                # Save new listings in chunks
-                try:
-                    listings_to_add.to_sql(
-                        name="fact_listings",
-                        con=conn,
-                        if_exists="append",
-                        index=True,
-                        index_label="listing_id",
-                        method="multi",
-                        chunksize=1000,
-                    )
-                    logger.info(f"Saved {listings_to_add.shape[0]} listings to the DB")
-                except Exception as e:
-                    logger.error(f"Error saving listings to DB: {str(e)}")
-                    raise
+        if self.listings_to_add.empty:
+            return
+        records = dataframe_to_records(self.listings_to_add)
+        hashed_columns = [
+            column for column in self.listings_to_add.columns
+            if column not in ("listing_id", *VOLATILE_LISTING_COLUMNS)
+        ]
+        for record in records:
+            record["content_hash"] = content_hash(record, hashed_columns)
+        with self._db_manager.get_transaction() as conn:
+            written = upsert_listings(conn, records, hashed_columns)
+        logger.info(
+            f"Saved {len(records)} listings to the DB: {written} new or changed, "
+            f"{len(records) - written} unchanged"
+        )
 
     def get_existing_zip_codes(self):
         """
@@ -676,6 +659,12 @@ class ZapPage:
             proxies=proxies,
             # verify=False,
         )
+        # Not retried here: see ScraperBlockedError
+        if response.status_code == 403 and "cloudflare" in response.text.lower():
+            raise ScraperBlockedError(
+                f"Cloudflare blocked the request (HTTP 403) on page {self.page_number} "
+                f"of {self.neighborhood}"
+            )
         # The API refuses to page past from + size = 1500. That is the end of
         # what the search can reach, not a failure, but the caller has to know
         # the results are incomplete before it deletes anything.
@@ -813,6 +802,12 @@ class ZapItem:
         self.primary_phone = self.get_primary_phone()
         self.recent_account = self.is_recent_account()
         self.account_is_unlicensed = self.account_is_unlicensed()
+        self.is_remodeled = self.is_remodeled_listing()
+
+    def is_remodeled_listing(self):
+        """Whether the listing says the property was remodeled"""
+        description = (self.description or "").lower()
+        return "reformado" in description or "reformada" in description
 
     def account_is_unlicensed(self):
         no_license_number = (
