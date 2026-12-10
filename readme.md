@@ -53,6 +53,13 @@ streamlit run streamlit_app.py
 
 2. Open your browser and navigate to `http://localhost:8501`
 
+### Running the Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest tests
+```
+
 ### Updating the Database
 
 To update the property listings database:

@@ -1037,7 +1037,7 @@ class ZapItem:
         """
         Get street name from listing
         """
-        return self._listing_data["link"]["data"]["street"]
+        return self._listing_data.get("link", {}).get("data", {}).get("street") or ""
 
     def get_zip_code(self):
         """
@@ -1186,9 +1186,12 @@ class ZapItem:
 
     def get_listing_title(self):
         """
-        Get the listing title
+        Get the listing title. The API moved it from `listing.title` to
+        `link.title` in late 2026, so both places are checked.
         """
-        return self._listing_data["listing"]["title"]
+        listing = self._listing_data.get("listing", {})
+        link = self._listing_data.get("link", {})
+        return listing.get("title") or link.get("title") or link.get("name") or ""
 
     def get_listing_date(self):
         """
@@ -1199,7 +1202,13 @@ class ZapItem:
         ).date()
 
     def get_update_date(self):
-        return datetime.date(pd.to_datetime(self._listing_data["listing"]["updatedAt"]))
+        """
+        Get the date the listing was last updated. The API stopped sending
+        `updatedAt` in late 2026, so fall back to the creation date.
+        """
+        listing = self._listing_data.get("listing", {})
+        updated_at = listing.get("updatedAt") or listing.get("createdAt")
+        return datetime.date(pd.to_datetime(updated_at))
 
     def get_listing_id(self):
         """
@@ -1221,7 +1230,9 @@ class ZapItem:
         """
         Get the street number of the listing, if it is not available guess one from the zip code
         """
-        assigned_number = self._listing_data["link"]["data"]["streetNumber"]
+        assigned_number = (
+            self._listing_data.get("link", {}).get("data", {}).get("streetNumber") or ""
+        )
         # If assigned number looks like a number, return it
         if assigned_number.isnumeric():
             assert (
@@ -1341,20 +1352,9 @@ class ZapItem:
         Get latitude, if not available calculate it based on the street address
         """
 
-        latitude = self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get("lat") or self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get(
-            "approximateLat", np.nan
-        )
-        longitude = self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get("lon") or self._listing_data.get("listing", {}).get("address", {}).get(
-            "point"
-        ).get(
-            "approximateLon"
-        )
+        point = self._listing_data.get("listing", {}).get("address", {}).get("point") or {}
+        latitude = point.get("lat") or point.get("approximateLat") or np.nan
+        longitude = point.get("lon") or point.get("approximateLon") or np.nan
         if not (np.isnan(latitude) or np.isnan(longitude)):
             self.precision = "exact"
             # Add some noise to the latitude and longitude
