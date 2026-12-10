@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src import extract, transform  # noqa: E402
-from src.classes import ZapItem, ZapNeighborhood, ZapPage  # noqa: E402
+from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood, ZapPage  # noqa: E402
 
 # Configure logging
 logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s", level=logging.INFO)
@@ -65,8 +65,6 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
         min_area,
         session_number,
     )
-    # Get existing listing ids from a neighborhood
-    zap_neighborhood.get_existing_ids()
     # Get existing zip codes from a neighborhood
     zap_neighborhood.get_existing_zip_codes()
     # Get image analysis for a neighborhood
@@ -118,8 +116,8 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     zap_neighborhood.remove_fraudsters()
     zap_neighborhood.remove_outliers()
     zap_neighborhood.remove_duplicated_listings()
-    # Delete listings that are no longer available, now that the search has
-    # finished and the listings it keeps are known
+    # Deactivate listings that are no longer available, now that the search
+    # has finished and the listings it keeps are known
     zap_neighborhood.remove_stale_listings()
     # highlight good deals
     zap_neighborhood.calculate_price_per_area_first_quartile()
@@ -192,6 +190,10 @@ def main(argv=None):
         "--only", action="append", metavar="SEARCH_ID",
         help="Run only this search id (repeatable)",
     )
+    parser.add_argument(
+        "--failed-searches-file", metavar="PATH",
+        help="Write the ids of failed searches here, one per line, to retry them",
+    )
     args = parser.parse_args(argv)
 
     defaults, searches = load_searches(args.config, args.only)
@@ -200,10 +202,16 @@ def main(argv=None):
 
     results = {}
     succeeded_cities = set()
-    for search in searches:
+    for index, search in enumerate(searches):
         logger.info(f"Running search {search['id']}")
         try:
             n_parsed = run_search(search, defaults, session_number)
+        except ScraperBlockedError as error:
+            # Every later request from this machine would be blocked too
+            logger.error(f"{error}. Stopping: the remaining searches would be blocked as well")
+            for blocked in searches[index:]:
+                results[blocked["id"]] = "blocked"
+            break
         except Exception:
             logger.exception(f"Search {search['id']} failed")
             results[search["id"]] = "failed"
@@ -221,13 +229,18 @@ def main(argv=None):
         transform.group_green_density(city)
         transform.group_n_bus_lanes(city)
     if succeeded_cities:
-        transform.flag_remodeled_properties()
+        transform.purge_inactive_listings()
 
     logger.info("Summary:")
     for search_id, outcome in results.items():
         logger.info(f"\t{search_id}: {outcome}")
 
-    failed = [sid for sid, outcome in results.items() if outcome in ("failed", "no listings")]
+    failed = [
+        sid for sid, outcome in results.items()
+        if outcome in ("failed", "no listings", "blocked")
+    ]
+    if args.failed_searches_file:
+        Path(args.failed_searches_file).write_text("".join(f"{sid}\n" for sid in failed))
     return 1 if failed else 0
 
 

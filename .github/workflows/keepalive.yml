@@ -1,0 +1,44 @@
+name: Keep the database awake
+
+# Supabase pauses free projects after about a week without activity, and the
+# weekly ETL alone is cutting it close. A tiny query every 3 days keeps the
+# project active.
+on:
+  schedule:
+    - cron: '17 9 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run a query
+        env:
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+        run: |
+          pip install --quiet psycopg2-binary==2.9.10
+          python - <<'PY'
+          import os
+          import psycopg2
+
+          conn = psycopg2.connect(
+              host=os.environ.get("DB_HOST") or "aws-0-sa-east-1.pooler.supabase.com",
+              port=6543,
+              dbname="postgres",
+              user=os.environ["DB_USER"],
+              password=os.environ["DB_PASS"],
+              connect_timeout=30,
+          )
+          with conn, conn.cursor() as cur:
+              cur.execute("select count(*) from fact_listings where is_active")
+              print(f"Active listings: {cur.fetchone()[0]}")
+          conn.close()
+          PY

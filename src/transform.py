@@ -109,18 +109,22 @@ def group_green_density(city):
                         listing_id
                         from
                         fact_listings
-                        where city = :city
+                        where city = :city and is_active
                         )
                         UPDATE fact_listings SET green_density_grouped = quartile_green_density.green_density_grouped
                         FROM quartile_green_density
                         WHERE fact_listings.listing_id = quartile_green_density.listing_id
-                        and city = :city;
+                        and city = :city
+                        -- Only write rows whose group changed
+                        and fact_listings.green_density_grouped
+                            IS DISTINCT FROM quartile_green_density.green_density_grouped;
         """)
         parameters = {
             "city": city,
         }
-        conn.execute(query, parameters)
-    return
+        result = conn.execute(query, parameters)
+        logger.info(f"\tUpdated {result.rowcount} listings")
+    return result.rowcount
 
 def group_n_bus_lanes(city):
     """Group nearby bus lanes into quartiles with optimized database access"""
@@ -136,29 +140,40 @@ def group_n_bus_lanes(city):
                                 END as n_nearby_bus_lanes_grouped,
                                 listing_id
                         from fact_listings
-                        where city = :city
-                        ) 
+                        where city = :city and is_active
+                        )
                     UPDATE fact_listings SET n_nearby_bus_lanes_grouped = quartile_n_nearby_bus_lanes.n_nearby_bus_lanes_grouped
                     FROM quartile_n_nearby_bus_lanes
                     WHERE fact_listings.listing_id = quartile_n_nearby_bus_lanes.listing_id
-                    and city = :city;
+                    and city = :city
+                    -- Only write rows whose group changed
+                    and fact_listings.n_nearby_bus_lanes_grouped
+                        IS DISTINCT FROM quartile_n_nearby_bus_lanes.n_nearby_bus_lanes_grouped;
                 """)
         parameters = {
             "city": city,
         }
-        conn.execute(query, parameters)
-    return
+        result = conn.execute(query, parameters)
+        logger.info(f"\tUpdated {result.rowcount} listings")
+    return result.rowcount
 
-def flag_remodeled_properties():
-    """Flag remodeled properties with optimized database access"""
-    logger.info("Flagging remodeled properties")
+def purge_inactive_listings(days=60):
+    """
+    Delete listings that have been inactive (gone from the website) for more
+    than `days` days. Recently deactivated rows are kept, so a listing that
+    reappears is reactivated instead of inserted again.
+    """
+    logger.info(f"Purging listings inactive for more than {days} days")
     with db_manager.get_transaction() as conn:
-        query = text(
-            """
-            UPDATE 
-            fact_listings 
-            SET is_remodeled = True
-            WHERE description ILIKE '%reformado%' OR description ILIKE '%reformada%';
-                """)
-        conn.execute(query)
-    return
+        result = conn.execute(
+            text(
+                """
+                DELETE FROM fact_listings
+                WHERE NOT is_active
+                AND deactivated_at < now() - make_interval(days => :days)
+                """
+            ),
+            {"days": days},
+        )
+        logger.info(f"\tDeleted {result.rowcount} listings")
+    return result.rowcount
