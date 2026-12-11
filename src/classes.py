@@ -81,25 +81,6 @@ class RateLimitedError(Exception):
 
 _last_request_at = 0.0
 
-# Fields the search returns. By default it leaves out the listing's
-# description, which is needed to check the advertised area; asking for
-# fields means naming every one that is read (src/classes.py ZapItem).
-LISTING_FIELDS = (
-    "id,sourceId,externalId,advertiserId,contractType,status,publicationType,"
-    "displayAddressType,listingType,pricingInfos,showPrice,address,"
-    "propertyType,usableAreas,totalAreas,bedrooms,bathrooms,suites,"
-    "parkingSpaces,floors,unitTypes,unitSubTypes,amenities,usageTypes,"
-    "unitFloor,unitsOnTheFloor,constructionStatus,createdAt,updatedAt,stamps,"
-    "condominiumName,modality,flags,mediaProcessed,advertiserContact,"
-    "whatsappNumber,title,description"
-)
-INCLUDE_FIELDS = (
-    f"search(result(listings(listing({LISTING_FIELDS}),account,medias,"
-    "accountLink,link)),totalCount)"
-)
-# Turned off for the rest of the run if the API rejects the field list, so
-# a change on ZAP's side costs the descriptions, not the whole run
-_include_fields_supported = True
 
 
 def wait_for_request_slot():
@@ -779,9 +760,6 @@ class ZapPage:
             "addressPointLon": "-46.691607",
             "__zt": "mtc:deduplication2023",
         }
-        global _include_fields_supported
-        if _include_fields_supported:
-            params["includeFields"] = INCLUDE_FIELDS
 
         # Only route through a proxy when one is configured. Hardcoding it meant
         # that once the proxy went offline every request failed with an SSL EOF.
@@ -802,13 +780,6 @@ class ZapPage:
                 f"Cloudflare blocked the request (HTTP 403) on page {self.page_number} "
                 f"of {self.neighborhood}"
             )
-        if response.status_code == 400 and "includeFields" in params:
-            logger.warning(
-                "\t\tThe search rejected the field list (HTTP 400): searching "
-                "without descriptions for the rest of the run"
-            )
-            _include_fields_supported = False
-            return self.get_page()
         if response.status_code == 429:
             logger.info(
                 f"\t\tRate limited (HTTP 429) on page {self.page_number}: "
@@ -1261,8 +1232,9 @@ class ZapItem:
 
     def get_full_description(self):
         """
-        Free-text description, as plain text. Only returned when the search
-        asks for it, see ZapPage.get_page.
+        Free-text description, as plain text, when the payload has one. The
+        search API leaves it out, even when asked for it with includeFields
+        (which also drops the link and makes every listing unparseable).
         """
         return clean_description(self._listing_data["listing"].get("description"))
 
