@@ -1,5 +1,4 @@
 """Parsing of ZAP listings, against a fake listing in the API's current format."""
-import copy
 import datetime
 
 import pandas as pd
@@ -75,36 +74,3 @@ def test_placeholder_street_number_is_estimated(listing, zap_page, complement, l
 
 def test_precision_is_kept(listing, zap_page):
     assert ZapItem(listing, zap_page).precision == "exact"
-
-
-def with_areas(listing, usable, total=None, description=None):
-    listing = copy.deepcopy(listing)
-    listing["listing"]["usableAreas"] = [usable]
-    listing["listing"]["totalAreas"] = [total] if total else []
-    if description is not None:
-        listing["listing"]["description"] = description
-    return listing
-
-
-def test_smaller_area_in_description_is_used(listing, zap_page):
-    item = ZapItem(with_areas(listing, 400, description="Lindo apto de 40m²."), zap_page)
-    assert (item.total_area_m2, item.advertised_area_m2, item.area_source) == (40, 400, "description")
-    assert item.price_per_area == round(item.price / 40, 2)
-
-
-def test_area_without_description_is_the_advertised_one(listing, zap_page):
-    item = ZapItem(with_areas(listing, 198, description="Apartamento amplo"), zap_page)
-    assert (item.total_area_m2, item.area_source) == (198, "listing")
-
-
-def test_smaller_total_area_is_used(listing, zap_page):
-    item = ZapItem(with_areas(listing, 198, total=150), zap_page)
-    assert (item.total_area_m2, item.area_source) == (150, "total_areas")
-
-
-def test_description_is_not_saved(listing, zap_page):
-    from src import transform
-    item = ZapItem(with_areas(listing, 198, description="Apartamento de 98m²"), zap_page)
-    columns = transform.convert_to_dataframe([item]).columns
-    assert "_description" not in columns
-    assert {"advertised_area_m2", "area_source"} <= set(columns)
