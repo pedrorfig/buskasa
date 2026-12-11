@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "tests" / "fixtures" / "schema_before_20261210.sql"
-MIGRATIONS = sorted((ROOT / "migrations").glob("*.sql"))
+MIGRATION = ROOT / "migrations" / "20261210_reduce_disk_io.sql"
 
 
 @pytest.fixture(autouse=True)
@@ -32,8 +32,7 @@ def fresh_schema():
     """The production schema before the migration, then the migration."""
     with database.db_manager.get_transaction() as conn:
         conn.exec_driver_sql(SCHEMA.read_text())
-        for migration in MIGRATIONS:
-            conn.exec_driver_sql(migration.read_text())
+        conn.exec_driver_sql(MIGRATION.read_text())
     database._reflect_table.cache_clear()
     database.data_cache.clear()
     yield
@@ -226,13 +225,3 @@ def test_outliers_are_removed_on_both_sides(listing, zap_page):
     neighborhood.remove_outliers()
     kept = set(neighborhood.listings_to_add["listing_id"])
     assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}
-
-
-def test_real_and_advertised_areas_are_saved(listing, zap_page):
-    item = parse(listing, zap_page, "A", usableAreas=[198], totalAreas=[198],
-                 description="Apartamento com 98m² de área útil")
-    save(zap_page, [item])
-    row = query("select * from fact_listings")[0]
-    assert (row["total_area_m2"], row["advertised_area_m2"], row["area_source"]) == (
-        98, 198, "description"
-    )

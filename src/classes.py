@@ -17,7 +17,6 @@ import urllib3
 from sqlalchemy import text
 
 import src.extract as extract
-from src.area_from_text import clean_description, real_area_from_text
 import src.transform as transform
 
 from src.database import (
@@ -80,26 +79,6 @@ class RateLimitedError(Exception):
 
 
 _last_request_at = 0.0
-
-# Fields the search returns. By default it leaves out the listing's
-# description, which is needed to check the advertised area; asking for
-# fields means naming every one that is read (src/classes.py ZapItem).
-LISTING_FIELDS = (
-    "id,sourceId,externalId,advertiserId,contractType,status,publicationType,"
-    "displayAddressType,listingType,pricingInfos,showPrice,address,"
-    "propertyType,usableAreas,totalAreas,bedrooms,bathrooms,suites,"
-    "parkingSpaces,floors,unitTypes,unitSubTypes,amenities,usageTypes,"
-    "unitFloor,unitsOnTheFloor,constructionStatus,createdAt,updatedAt,stamps,"
-    "condominiumName,modality,flags,mediaProcessed,advertiserContact,"
-    "whatsappNumber,title,description"
-)
-INCLUDE_FIELDS = (
-    f"search(result(listings(listing({LISTING_FIELDS}),account,medias,"
-    "accountLink,link)),totalCount)"
-)
-# Turned off for the rest of the run if the API rejects the field list, so
-# a change on ZAP's side costs the descriptions, not the whole run
-_include_fields_supported = True
 
 
 def wait_for_request_slot():
@@ -779,9 +758,6 @@ class ZapPage:
             "addressPointLon": "-46.691607",
             "__zt": "mtc:deduplication2023",
         }
-        global _include_fields_supported
-        if _include_fields_supported:
-            params["includeFields"] = INCLUDE_FIELDS
 
         # Only route through a proxy when one is configured. Hardcoding it meant
         # that once the proxy went offline every request failed with an SSL EOF.
@@ -802,13 +778,6 @@ class ZapPage:
                 f"Cloudflare blocked the request (HTTP 403) on page {self.page_number} "
                 f"of {self.neighborhood}"
             )
-        if response.status_code == 400 and "includeFields" in params:
-            logger.warning(
-                "\t\tThe search rejected the field list (HTTP 400): searching "
-                "without descriptions for the rest of the run"
-            )
-            _include_fields_supported = False
-            return self.get_page()
         if response.status_code == 429:
             logger.info(
                 f"\t\tRate limited (HTTP 429) on page {self.page_number}: "
@@ -932,11 +901,7 @@ class ZapItem:
         self.vacancies = self.get_number_of_parking_spaces()
         self.floor = self.get_floor_number()
         self.construction_year = self.get_construction_year()
-        # The full description is read only to check the area; it is not
-        # stored (it would bloat the table and rewrite rows on every edit)
-        self._description = self.get_full_description()
-        self.advertised_area_m2 = self.get_usable_area()
-        self.total_area_m2, self.area_source = self.get_real_area()
+        self.total_area_m2 = self.get_usable_area()
         self.business_type = self._zap_page.business_type
         # Getting location data
         self.country = self.get_listing_country()
@@ -1249,7 +1214,7 @@ class ZapItem:
 
     def get_usable_area(self):
         """
-        Get the advertised usable area of a listing
+        Get first usable area for a listing
         """
         usable_area = int(
             self._listing_data["listing"]["usableAreas"][0]
@@ -1257,38 +1222,8 @@ class ZapItem:
             else 0
         )
         assert usable_area >= 0, "Usable area must be greater than or equal to 0"
+        assert usable_area <= 1000, "Usable area must be less than or equal to 1000"
         return usable_area
-
-    def get_full_description(self):
-        """
-        Free-text description, as plain text. Only returned when the search
-        asks for it, see ZapPage.get_page.
-        """
-        return clean_description(self._listing_data["listing"].get("description"))
-
-    def get_real_area(self):
-        """
-        The area used for the price per m²: the smallest of the advertised
-        area, a smaller positive total area, and a smaller area given in the
-        description. Some listings advertise more than they have, which makes
-        them look cheaper per m² than they are.
-
-        Returns:
-            tuple: The area in m², and where it came from ("listing",
-            "total_areas" or "description")
-        """
-        area, source = self.advertised_area_m2, "listing"
-        total_areas = [
-            int(a) for a in self._listing_data["listing"].get("totalAreas") or []
-            if a and int(a) > 0
-        ]
-        if total_areas and (area == 0 or min(total_areas) < area):
-            area, source = min(total_areas), "total_areas"
-        from_text = real_area_from_text(self._description, area or float("inf"))
-        if from_text is not None:
-            area, source = from_text, "description"
-        assert area <= 1000, "Usable area must be less than or equal to 1000"
-        return area, source
 
     def get_floor_number(self):
         """
