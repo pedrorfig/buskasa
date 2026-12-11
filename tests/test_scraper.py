@@ -112,3 +112,23 @@ def test_requests_are_spaced(monkeypatch):
         classes.wait_for_request_slot()  # 0.1s later: waits the remaining 0.5s
     assert sleep.call_count == 1
     assert abs(sleep.call_args.args[0] - 0.5) < 1e-9
+
+
+def test_search_asks_for_descriptions(zap_page):
+    session = zap_page.zap_search.session
+    ok = mock.Mock(status_code=200, text="", json=mock.Mock(return_value={"search": {}}))
+    with mock.patch.object(session, "get", return_value=ok) as get:
+        zap_page.get_page()
+    assert "description" in get.call_args.kwargs["params"]["includeFields"]
+
+
+def test_rejected_field_list_falls_back_to_default_fields(zap_page, monkeypatch):
+    from src import classes
+    monkeypatch.setattr(classes, "_include_fields_supported", True)
+    session = zap_page.zap_search.session
+    ok = mock.Mock(status_code=200, text="", json=mock.Mock(return_value={"search": {}}))
+    with mock.patch.object(session, "get", side_effect=[response(400, "bad"), ok]) as get:
+        zap_page.get_page()
+    first, second = (c.kwargs["params"] for c in get.call_args_list)
+    assert "includeFields" in first and "includeFields" not in second
+    assert classes._include_fields_supported is False

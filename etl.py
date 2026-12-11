@@ -75,6 +75,8 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     # parse the listings
     n_scraped = 0
     n_failed = 0
+    n_described = 0
+    n_area_corrected = 0
     for zap_page in zap_neighborhood.fetch_pages():
         n_scraped += len(zap_page.listings)
         # Create ZapItem object for each item in a page
@@ -82,6 +84,8 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
             try:
                 item = ZapItem(listing, zap_page)
                 zap_page.add_zap_item(item)
+                n_described += bool(item._description)
+                n_area_corrected += item.area_source == "description"
             except Exception:
                 n_failed += 1
                 # Log the first failure in full, with the shape of the
@@ -95,6 +99,12 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
                 continue
         # Save items to ZapNeighborhood
         zap_neighborhood.append_zap_page(zap_page)
+    # A drop in descriptions means the search stopped returning them, and
+    # the advertised areas are no longer checked
+    logger.info(
+        f"\t{n_described} of {n_scraped} listings came with a description; "
+        f"corrected the area of {n_area_corrected} from it"
+    )
     if n_failed:
         logger.error(f"\t{n_failed} of {n_scraped} listings could not be parsed")
     # Convert output to standard format before saving
