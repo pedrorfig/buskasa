@@ -76,7 +76,12 @@ To run only some searches, pass their ids:
 python etl.py --only sp-apartment-sale --only rj-apartment-rental
 ```
 
-The GitHub Actions workflow `.github/workflows/daily_etl.yml` runs it every Monday. It can also be started by hand from the Actions tab, with an optional list of search ids. The run fails if any search errors or returns no listings, so a broken scraper shows up as a failed run.
+To run only some neighbourhoods of those searches (case and accents are ignored):
+```bash
+python etl.py --only sp-apartment-sale --neighborhood "Bela Vista"
+```
+
+The GitHub Actions workflow `.github/workflows/daily_etl.yml` runs it every Monday. It can also be started by hand from the Actions tab, with an optional list of search ids and an optional comma-separated list of neighbourhoods. The run fails if any search errors or returns no listings, so a broken scraper shows up as a failed run.
 
 The script will:
 - Scrape property listings from ZAP Imóveis
