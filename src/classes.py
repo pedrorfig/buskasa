@@ -478,7 +478,9 @@ class ZapNeighborhood:
             )
             deduplucated_listings = (
                 listings.assign(_number_key=number_key)
-                .sort_values("price", ascending=True)
+                # Cheapest first; among equal prices the lowest id, so the
+                # same ad is kept every run whatever order ZAP returns them in
+                .sort_values(["price", "listing_id"], kind="stable")
                 .drop_duplicates(
                     subset=[
                         "bedrooms",
