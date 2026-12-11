@@ -45,6 +45,11 @@ MAX_STREET_NUMBER = 15000
 API_RESULT_CAP = 1500
 # Price bands narrower than this are not split any further (R$)
 MIN_PRICE_BAND_WIDTH = 100
+# ZAP's Cloudflare answers HTTP 429 after about 150 requests in a minute, so
+# page requests are spaced to stay well under that (about 100 a minute)
+MIN_SECONDS_BETWEEN_REQUESTS = 0.6
+# How long to wait before asking again once rate limited
+RATE_LIMIT_WAIT_SECONDS = 60
 
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
@@ -64,6 +69,29 @@ VOLATILE_LISTING_COLUMNS = (
 
 
 
+
+
+class RateLimitedError(Exception):
+    """
+    ZAP's Cloudflare answered HTTP 429: too many requests in a short time.
+    Unlike a block, this lifts after a short wait.
+    """
+
+
+_last_request_at = 0.0
+
+
+def wait_for_request_slot():
+    """
+    Sleep as needed so that requests to ZAP are at least
+    MIN_SECONDS_BETWEEN_REQUESTS apart. The limit applies to the machine's IP
+    address, so it is shared by every search in the process.
+    """
+    global _last_request_at
+    wait = _last_request_at + MIN_SECONDS_BETWEEN_REQUESTS - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _last_request_at = time.monotonic()
 
 
 class ScraperBlockedError(Exception):
@@ -672,6 +700,13 @@ class ZapPage:
         self.listings = []
 
     @backoff.on_exception(
+        backoff.constant,
+        RateLimitedError,
+        interval=RATE_LIMIT_WAIT_SECONDS,
+        jitter=None,
+        max_tries=5,
+    )
+    @backoff.on_exception(
         backoff.expo,
         (r.exceptions.RequestException, r.exceptions.JSONDecodeError),
         max_tries=8,
@@ -729,6 +764,7 @@ class ZapPage:
         proxy_url = os.getenv("ZAP_PROXY_URL")
         proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
 
+        wait_for_request_slot()
         response = self.zap_search.session.get(
             "https://glue-api.zapimoveis.com.br/v2/listings",
             params=params,
@@ -741,6 +777,14 @@ class ZapPage:
             raise ScraperBlockedError(
                 f"Cloudflare blocked the request (HTTP 403) on page {self.page_number} "
                 f"of {self.neighborhood}"
+            )
+        if response.status_code == 429:
+            logger.info(
+                f"\t\tRate limited (HTTP 429) on page {self.page_number}: "
+                f"waiting {RATE_LIMIT_WAIT_SECONDS}s"
+            )
+            raise RateLimitedError(
+                f"HTTP 429 on page {self.page_number} of {self.neighborhood}"
             )
         # The API refuses to page past from + size = 1500. That is the end of
         # what the search can reach, not a failure, but the caller has to know
