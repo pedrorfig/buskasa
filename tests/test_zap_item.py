@@ -124,3 +124,16 @@ def test_map_cell_figures_ignore_the_coordinate_noise(listing, zap_page):
         item = ZapItem(listing, zap_page)
         assert (item.n_nearby_bus_lanes, item.green_density, item.is_next_to_park) == (7, 0.4, False)
     assert (item.latitude, item.longitude) != (-22.95, -43.18)  # the shown point still moves
+
+
+def test_same_duplicate_is_kept_whatever_the_order(zap_page):
+    """Two ads of one home at one price: the same one must win every run."""
+    same_home = dict(bedrooms=2, bathrooms=1, total_area_m2=70, street_address="Rua X",
+                     floor=3, price=900, street_number=10, street_number_is_estimated=False)
+    rows = [dict(same_home, listing_id=i) for i in ("2900000002", "2900000001", "2900000003")]
+    kept = set()
+    for order in (rows, rows[::-1], rows[1:] + rows[:1]):
+        zap_page.zap_search.listings_to_add = pd.DataFrame(order)
+        zap_page.zap_search.remove_duplicated_listings()
+        kept.update(zap_page.zap_search.listings_to_add["listing_id"])
+    assert kept == {"2900000001"}
