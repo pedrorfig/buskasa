@@ -3,7 +3,8 @@ from unittest import mock
 
 import pytest
 
-from src.classes import ScraperBlockedError, ZapPage
+from src import extract
+from src.classes import ScraperBlockedError, ZapNeighborhood, ZapPage
 
 CLOUDFLARE_PAGE = "<html><title>Attention Required! | Cloudflare</title></html>"
 
@@ -112,3 +113,16 @@ def test_requests_are_spaced(monkeypatch):
         classes.wait_for_request_slot()  # 0.1s later: waits the remaining 0.5s
     assert sleep.call_count == 1
     assert abs(sleep.call_args.args[0] - 0.5) < 1e-9
+
+
+def test_search_uses_its_city_address_point():
+    neighborhood = ZapNeighborhood(
+        "Rio de Janeiro", "Rio de Janeiro", "Botafogo",
+        extract.get_unit_type("APARTMENT"), extract.get_unit_type_v3("APARTMENT"),
+        extract.get_unit_subtype("APARTMENT"), "RENTAL", 20000, 2000, 30, 1,
+        address_point=[-22.9, -43.1],
+    )
+    get, calls = fake_api([3000])
+    with mock.patch.object(neighborhood.session, "get", side_effect=get):
+        list(neighborhood.fetch_pages())
+    assert (calls[0]["addressPointLat"], calls[0]["addressPointLon"]) == ("-22.9", "-43.1")

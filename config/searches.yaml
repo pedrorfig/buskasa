@@ -8,6 +8,12 @@ defaults:
   min_price: 200000
   max_price: 2000000
 
+# Point the search API is given as the user's location, per city. The API
+# seems to need one; searches of a city not listed here use São Paulo's.
+address_points:
+  São Paulo: [-23.563579, -46.691607]
+  Rio de Janeiro: [-22.906847, -43.172896]
+
 neighborhood_lists:
   sao_paulo: &sao_paulo
     - Ipiranga

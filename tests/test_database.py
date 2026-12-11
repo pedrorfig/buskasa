@@ -24,15 +24,16 @@ pytestmark = pytest.mark.skipif(
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "tests" / "fixtures" / "schema_before_20261210.sql"
-MIGRATION = ROOT / "migrations" / "20261210_reduce_disk_io.sql"
+MIGRATIONS = sorted((ROOT / "migrations").glob("*.sql"))
 
 
 @pytest.fixture(autouse=True)
 def fresh_schema():
-    """The production schema before the migration, then the migration."""
+    """The production schema before the migrations, then every migration."""
     with database.db_manager.get_transaction() as conn:
         conn.exec_driver_sql(SCHEMA.read_text())
-        conn.exec_driver_sql(MIGRATION.read_text())
+        for migration in MIGRATIONS:
+            conn.exec_driver_sql(migration.read_text())
     database._reflect_table.cache_clear()
     database.data_cache.clear()
     yield
@@ -225,3 +226,25 @@ def test_outliers_are_removed_on_both_sides(listing, zap_page):
     neighborhood.remove_outliers()
     kept = set(neighborhood.listings_to_add["listing_id"])
     assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}
+
+
+def test_run_summary_is_recorded():
+    from datetime import datetime, timezone
+
+    import etl
+
+    now = datetime.now(timezone.utc)
+    row = {"run_id": "123", "search_id": "rj", "neighborhood_filter": None,
+           "started_at": now, "finished_at": now, "outcome": "ok",
+           **etl.asdict(etl.SearchStats(scraped=5, saved=4, written=1))}
+    etl.record_runs([row])
+    assert [dict(r) for r in query("SELECT search_id, scraped, saved, written FROM etl_runs")] == [
+        {"search_id": "rj", "scraped": 5, "saved": 4, "written": 1}
+    ]
+
+
+def test_recording_a_bad_summary_does_not_raise():
+    import etl
+
+    etl.record_runs([{"search_id": "rj"}])  # missing columns: logged, not raised
+    assert query("SELECT * FROM etl_runs") == []

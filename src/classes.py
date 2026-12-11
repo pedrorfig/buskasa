@@ -51,6 +51,11 @@ MIN_SECONDS_BETWEEN_REQUESTS = 0.6
 # How long to wait before asking again once rate limited
 RATE_LIMIT_WAIT_SECONDS = 60
 
+# Point the search API is given as the user's location. It seems to be
+# required; each city sets its own in config/searches.yaml. This is the one
+# every search used before, in São Paulo.
+DEFAULT_ADDRESS_POINT = (-23.563579, -46.691607)
+
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
 # and the flags depend on today's date. They are set when the row is first
@@ -62,6 +67,8 @@ VOLATILE_LISTING_COLUMNS = (
     # now that it is actually set
     "precision",
     "street_number",
+    # Goes with street_number, which it describes
+    "street_number_is_estimated",
     "address",
     "new_listing",
     "recent_account",
@@ -120,6 +127,7 @@ class ZapNeighborhood:
         min_price: int,
         min_area: int,
         session_number: int,
+        address_point: Optional[tuple] = None,
     ):
         # Use the shared database manager instead of creating individual engines
         self._db_manager = db_manager
@@ -139,6 +147,7 @@ class ZapNeighborhood:
         self.min_price = min_price
         self.min_area = min_area
         self.session_number = session_number
+        self.address_point = tuple(address_point or DEFAULT_ADDRESS_POINT)
         # The API rejects anything above 30 with
         # "Size is above acceptable limit" (HTTP 400)
         self.number_of_listings_per_page = 30
@@ -151,6 +160,10 @@ class ZapNeighborhood:
         # Set when the API refuses to paginate any further, meaning the search
         # only saw part of the matching listings
         self.search_was_truncated = False
+        # Counts for the run summary
+        self.n_saved = 0
+        self.n_written = 0
+        self.n_deactivated = 0
         # Placeholder for retrieving records on the DB
         self.existing_zip_codes = pd.DataFrame()
         self.listing_ids_to_remove = []
@@ -458,18 +471,26 @@ class ZapNeighborhood:
         """
         listings = self.listings_to_add
         try:
-            deduplucated_listings = listings.sort_values(
-                "price", ascending=True
-            ).drop_duplicates(
-                subset=[
-                    "bedrooms",
-                    "bathrooms",
-                    "total_area_m2",
-                    "street_address",
-                    "street_number",
-                    "floor"
-                ],
-                keep="first",
+            # An estimated street number is random, so two ads of the same
+            # home would get different ones: compare those without a number
+            number_key = listings["street_number"].where(
+                ~listings["street_number_is_estimated"].fillna(False).astype(bool)
+            )
+            deduplucated_listings = (
+                listings.assign(_number_key=number_key)
+                .sort_values("price", ascending=True)
+                .drop_duplicates(
+                    subset=[
+                        "bedrooms",
+                        "bathrooms",
+                        "total_area_m2",
+                        "street_address",
+                        "_number_key",
+                        "floor",
+                    ],
+                    keep="first",
+                )
+                .drop(columns="_number_key")
             )
             self.listings_to_add = deduplucated_listings
             logger.info(
@@ -528,6 +549,7 @@ class ZapNeighborhood:
                     "listings_to_keep": listings_to_keep,
                 },
             )
+            self.n_deactivated = result.rowcount
             logger.info(f"\t\tDeactivated {result.rowcount} stale listings")
         return
 
@@ -622,6 +644,7 @@ class ZapNeighborhood:
             record["content_hash"] = content_hash(record, hashed_columns)
         with self._db_manager.get_transaction() as conn:
             written = upsert_listings(conn, records, hashed_columns)
+        self.n_saved, self.n_written = len(records), written
         logger.info(
             f"Saved {len(records)} listings to the DB: {written} new or changed, "
             f"{len(records) - written} unchanged"
@@ -754,8 +777,8 @@ class ZapPage:
             "size": number_of_listings_per_page,
             "usageTypes": self.usage_type,
             "levels": "NEIGHBORHOOD",
-            "addressPointLat": "-23.563579",
-            "addressPointLon": "-46.691607",
+            "addressPointLat": str(self.zap_search.address_point[0]),
+            "addressPointLon": str(self.zap_search.address_point[1]),
             "__zt": "mtc:deduplication2023",
         }
 
@@ -1362,7 +1385,10 @@ class ZapItem:
         )
         # If assigned number looks like a plausible number, return it.
         # Placeholders such as 99999 are treated as missing and estimated.
-        if assigned_number.isnumeric() and int(assigned_number) <= MAX_STREET_NUMBER:
+        self.street_number_is_estimated = not (
+            assigned_number.isnumeric() and int(assigned_number) <= MAX_STREET_NUMBER
+        )
+        if not self.street_number_is_estimated:
             return int(assigned_number)
         if assigned_number.isnumeric():
             return self.get_random_street_number_from_zipcode()
