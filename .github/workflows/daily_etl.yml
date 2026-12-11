@@ -9,6 +9,10 @@ on:
         description: 'Run only these search ids from config/searches.yaml, space separated (empty runs all)'
         required: false
         default: ''
+      neighborhoods:
+        description: 'Run only these neighbourhoods of those searches, comma separated, e.g. Bela Vista, Pinheiros (empty runs all)'
+        required: false
+        default: ''
 
 # Never let two runs write to the database at the same time
 concurrency:
@@ -53,9 +57,15 @@ jobs:
       - name: Scrape listings and update the database
         env:
           ONLY: ${{ inputs.only }}
+          NEIGHBORHOODS: ${{ inputs.neighborhoods }}
         run: |
           args=()
           for id in $ONLY; do args+=(--only "$id"); done
+          IFS=',' read -ra names <<< "$NEIGHBORHOODS"
+          for name in "${names[@]}"; do
+            name="$(echo "$name" | xargs)"
+            if [ -n "$name" ]; then args+=(--neighborhood "$name"); fi
+          done
           python etl.py "${args[@]}" --failed-searches-file failed_searches.txt
 
       - name: Keep the list of failed searches for the retry
@@ -101,6 +111,8 @@ jobs:
           pip install -r requirements-etl.txt
 
       - name: Retry the failed searches
+        env:
+          NEIGHBORHOODS: ${{ inputs.neighborhoods }}
         run: |
           if [ ! -s failed_searches.txt ]; then
             echo "The first attempt failed before any search ran; see its logs."
@@ -108,5 +120,10 @@ jobs:
           fi
           args=()
           while read -r id; do args+=(--only "$id"); done < failed_searches.txt
+          IFS=',' read -ra names <<< "$NEIGHBORHOODS"
+          for name in "${names[@]}"; do
+            name="$(echo "$name" | xargs)"
+            if [ -n "$name" ]; then args+=(--neighborhood "$name"); fi
+          done
           echo "Retrying: ${args[*]}"
           python etl.py "${args[@]}"
