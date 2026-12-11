@@ -88,3 +88,27 @@ def test_band_too_narrow_to_split_leaves_search_truncated(zap_page):
         pages = search.fetch_pages()
     assert search.search_was_truncated
     assert len(fetched_prices(pages)) <= 1500
+
+
+def test_rate_limit_is_waited_out(zap_page):
+    session = zap_page.zap_search.session
+    ok = mock.Mock(status_code=200, text="", json=mock.Mock(return_value={"search": {}}))
+    responses = [response(429, "<title>Just a moment...</title>")] * 2 + [ok]
+    with mock.patch.object(session, "get", side_effect=responses) as get, \
+         mock.patch("time.sleep") as sleep:
+        zap_page.get_page()
+    assert get.call_count == 3
+    # Two long waits, not the quick exponential retries
+    assert [c.args[0] for c in sleep.call_args_list if c.args[0] >= 60] == [60, 60]
+
+
+def test_requests_are_spaced(monkeypatch):
+    from src import classes
+    monkeypatch.setattr(classes, "MIN_SECONDS_BETWEEN_REQUESTS", 0.6)
+    with mock.patch("time.sleep") as sleep, \
+         mock.patch("time.monotonic", side_effect=[100.0, 100.0, 100.1, 100.6]):
+        classes._last_request_at = 0.0
+        classes.wait_for_request_slot()  # first request: no wait
+        classes.wait_for_request_slot()  # 0.1s later: waits the remaining 0.5s
+    assert sleep.call_count == 1
+    assert abs(sleep.call_args.args[0] - 0.5) < 1e-9
