@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src import extract, transform  # noqa: E402
-from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood, ZapPage  # noqa: E402
+from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood  # noqa: E402
 
 # Configure logging
 logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s", level=logging.INFO)
@@ -71,18 +71,11 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     zap_neighborhood.get_image_analysis()
     # Get traffic analysis for a neighborhood
     zap_neighborhood.get_traffic_analysis()
-    # Iterate through all pages on a neighborhood, starting from page 0
-    page_number = 0
+    # Fetch every page first, splitting the price range where needed, then
+    # parse the listings
     n_scraped = 0
     n_failed = 0
-    while True:
-        logger.info(f"\tGetting page {page_number} on {neighborhood}")
-        # Initialize a ZapPage object with data for each page_number searched
-        zap_page = ZapPage(page_number, zap_neighborhood)
-        # Get response for API call on a page_number
-        zap_page.get_page()
-        # Get all listings from a ZapPage
-        zap_page.get_listings()
+    for zap_page in zap_neighborhood.fetch_pages():
         n_scraped += len(zap_page.listings)
         # Create ZapItem object for each item in a page
         for listing in zap_page.listings:
@@ -102,11 +95,6 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
                 continue
         # Save items to ZapNeighborhood
         zap_neighborhood.append_zap_page(zap_page)
-        # If the number of listings reached the total, finish the search
-        if zap_page.check_if_search_ended():
-            break
-        # Go to next page
-        page_number += 1
     if n_failed:
         logger.error(f"\t{n_failed} of {n_scraped} listings could not be parsed")
     # Convert output to standard format before saving

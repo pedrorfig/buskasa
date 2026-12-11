@@ -179,3 +179,49 @@ def test_hash_ignores_int_versus_float():
         database.content_hash({"a": 2.0, "b": 0.0, "c": True}, columns)
     assert database.content_hash({"a": 2, "b": 0, "c": True}, columns) != \
         database.content_hash({"a": 3, "b": 0, "c": True}, columns)
+
+
+def test_stale_removal_covers_flats_and_penthouses(listing, zap_page):
+    # An APARTMENT search also returns flats and penthouses: they are
+    # deactivated with the apartments when gone, but houses are left alone
+    neighborhood = zap_page.zap_search
+    save(zap_page, [
+        parse(listing, zap_page, "A"),
+        parse(listing, zap_page, "F", unitTypes=["FLAT"]),
+        parse(listing, zap_page, "P", unitTypes=["PENTHOUSE"]),
+        parse(listing, zap_page, "H", unitTypes=["HOME"]),
+    ])
+    neighborhood.listings_to_add = transform.convert_to_dataframe([parse(listing, zap_page, "A")])
+    neighborhood.remove_stale_listings()
+    active = {r["listing_id"]: r["is_active"] for r in query("select * from fact_listings")}
+    assert active == {"A": True, "F": False, "P": False, "H": True}
+
+
+def test_quartile_compares_against_flats_too(listing, zap_page):
+    neighborhood = zap_page.zap_search
+    flats = []
+    for i, price in enumerate([1000, 2000, 3000]):
+        item = parse(listing, zap_page, f"F{i}", unitTypes=["FLAT"])
+        item.price_per_area = price
+        flats.append(item)
+    save(zap_page, flats)
+    apartment = parse(listing, zap_page, "A")
+    apartment.price_per_area = 4000
+    neighborhood.listings_to_add = transform.convert_to_dataframe([apartment])
+    neighborhood.calculate_price_per_area_first_quartile()
+    assert neighborhood.neighborhood_price_per_area_first_quartile == pd.Series(
+        [1000, 2000, 3000, 4000]
+    ).quantile(0.25)
+
+
+def test_outliers_are_removed_on_both_sides(listing, zap_page):
+    neighborhood = zap_page.zap_search
+    items = []
+    for i, price_per_area in enumerate([100, 101, 102, 103, 104, 105, 10_000, 1]):
+        item = parse(listing, zap_page, f"L{i}")
+        item.price_per_area = price_per_area
+        items.append(item)
+    neighborhood.listings_to_add = transform.convert_to_dataframe(items)
+    neighborhood.remove_outliers()
+    kept = set(neighborhood.listings_to_add["listing_id"])
+    assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}

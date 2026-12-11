@@ -1,6 +1,8 @@
 import io
 import os
 
+import backoff
+
 import pandas as pd
 import requests as r
 from dotenv import load_dotenv
@@ -10,6 +12,7 @@ import overpy
 import logging
 
 from src.database import db_manager
+from src.unit_types import UNIT_TYPE_FAMILIES
 
 # Configure logging
 logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s", level=logging.INFO)
@@ -121,6 +124,24 @@ OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 OVERPASS_HEADERS = {"User-Agent": "buskasa-etl/1.0 (real estate research)"}
 
 
+def _overpass_error_is_permanent(error):
+    """
+    Retry only what Overpass returns when it is busy or down (429 and 5xx,
+    or no response at all); a bad query (4xx) would fail again.
+    """
+    response = getattr(error, "response", None)
+    if response is None:
+        return False
+    return not (response.status_code == 429 or response.status_code >= 500)
+
+
+@backoff.on_exception(
+    backoff.expo,
+    r.exceptions.RequestException,
+    max_tries=5,
+    max_time=300,
+    giveup=_overpass_error_is_permanent,
+)
 def query_overpass(query):
     """
     Run an Overpass QL query and return the parsed overpy Result.
@@ -232,6 +253,16 @@ def get_unit_type_v3(unit_type):
         return 'HOME,TWO_STORY_HOUSE,CONDOMINIUM,VILLAGE_HOUSE'
     else:
         raise ValueError(f"Invalid unit type: {unit_type}")
+
+def get_unit_type_family(unit_type):
+    """
+    Unit types a search for APARTMENT or HOME brings back, see src.unit_types
+    """
+    try:
+        return list(UNIT_TYPE_FAMILIES[unit_type])
+    except KeyError:
+        raise ValueError(f"Invalid unit type: {unit_type}") from None
+
 
 def get_unit_subtype(unit_type):
     """
