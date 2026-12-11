@@ -103,3 +103,24 @@ def test_listings_with_estimated_numbers_are_deduplicated(zap_page):
     kept = zap_page.zap_search.listings_to_add
     assert sorted(kept["listing_id"]) == ["b", "c", "d"]
     assert "_number_key" not in kept.columns
+
+
+def test_map_cell_figures_ignore_the_coordinate_noise(listing, zap_page):
+    """
+    The point sits on the edge of a bus-lane cell. The noise added to the
+    shown coordinates must not move it into the next cell, or its figures
+    (and so its row) would change from run to run.
+    """
+    search = zap_page.zap_search
+    search.existing_traffic_analysis = pd.DataFrame(
+        [{"min_lat": -22.951, "max_lat": -22.95, "min_lon": -43.181, "max_lon": -43.18,
+          "n_nearby_bus_lanes": 7}]
+    )
+    search.existing_image_analysis = pd.DataFrame(
+        [{"min_lat": -22.96, "max_lat": -22.95, "min_lon": -43.19, "max_lon": -43.18,
+          "green_density": 0.4, "is_next_to_park": False}]
+    )
+    for _ in range(20):
+        item = ZapItem(listing, zap_page)
+        assert (item.n_nearby_bus_lanes, item.green_density, item.is_next_to_park) == (7, 0.4, False)
+    assert (item.latitude, item.longitude) != (-22.95, -43.18)  # the shown point still moves

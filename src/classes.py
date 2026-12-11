@@ -983,7 +983,8 @@ class ZapItem:
             return is_quiet
 
     def get_number_of_nearby_bus_lines(self):
-        if np.isnan(self.latitude) or np.isnan(self.longitude):
+        latitude, longitude = self._point
+        if np.isnan(latitude) or np.isnan(longitude):
             return None
 
         traffic_analysis = self._zap_page.zap_search.existing_traffic_analysis
@@ -995,10 +996,10 @@ class ZapItem:
 
         # Filter the DataFrame based on the latitude and longitude
         filtered_traffic_analysis = traffic_analysis[
-            (traffic_analysis["min_lat"] <= round(self.latitude, 4))
-            & (round(self.latitude, 4) <= traffic_analysis["max_lat"])
-            & (traffic_analysis["min_lon"] <= round(self.longitude, 4))
-            & (round(self.longitude, 4) <= traffic_analysis["max_lon"])
+            (traffic_analysis["min_lat"] <= round(latitude, 4))
+            & (round(latitude, 4) <= traffic_analysis["max_lat"])
+            & (traffic_analysis["min_lon"] <= round(longitude, 4))
+            & (round(longitude, 4) <= traffic_analysis["max_lon"])
         ]
 
         # Get the green_density value from the filtered DataFrame
@@ -1010,7 +1011,7 @@ class ZapItem:
 
         if n_bus_lanes is None:
             min_lat, max_lat, min_lon, max_lon = transform.define_bounding_box(
-                self.latitude, self.longitude, height=0.001, width=0.001
+                latitude, longitude, height=0.001, width=0.001
             )
             n_bus_lanes = extract.get_n_bus_lines(min_lat, max_lat, min_lon, max_lon)
 
@@ -1021,8 +1022,8 @@ class ZapItem:
         return n_bus_lanes
 
     def get_sat_image_analysis_metrics(self):
-
-        if np.isnan(self.latitude) or np.isnan(self.longitude):
+        latitude, longitude = self._point
+        if np.isnan(latitude) or np.isnan(longitude):
             return 0, False
 
         sat_image_analysis = self._zap_page.zap_search.existing_image_analysis
@@ -1034,10 +1035,10 @@ class ZapItem:
 
         # Filter the DataFrame based on the latitude and longitude
         filtered_sat_image_analysis = sat_image_analysis[
-            (sat_image_analysis["min_lat"] <= round(self.latitude, 3))
-            & (round(self.latitude, 3) <= sat_image_analysis["max_lat"])
-            & (sat_image_analysis["min_lon"] <= round(self.longitude, 3))
-            & (round(self.longitude, 3) <= sat_image_analysis["max_lon"])
+            (sat_image_analysis["min_lat"] <= round(latitude, 3))
+            & (round(latitude, 3) <= sat_image_analysis["max_lat"])
+            & (sat_image_analysis["min_lon"] <= round(longitude, 3))
+            & (round(longitude, 3) <= sat_image_analysis["max_lon"])
         ]
 
         # Get the green_density value from the filtered DataFrame
@@ -1055,7 +1056,7 @@ class ZapItem:
 
         if green_density is None:
             min_lat, max_lat, min_lon, max_lon = transform.define_bounding_box(
-                self.latitude, self.longitude
+                latitude, longitude
             )
             image = extract.get_sat_image(min_lat, max_lat, min_lon, max_lon)
             green_density = transform.calculate_green_density(image)
@@ -1515,6 +1516,10 @@ class ZapItem:
         point = self._listing_data.get("listing", {}).get("address", {}).get("point") or {}
         latitude = point.get("lat") or point.get("approximateLat") or np.nan
         longitude = point.get("lon") or point.get("approximateLon") or np.nan
+        # The point as given, for the map-cell lookups: with the noise below,
+        # a listing near a cell edge would land in a different cell each run,
+        # changing its greenery and bus figures and so rewriting its row
+        self._point = (latitude, longitude)
         if not (np.isnan(latitude) or np.isnan(longitude)):
             self.precision = "exact"
             # Add some noise to the latitude and longitude
