@@ -70,3 +70,7 @@ def test_placeholder_street_number_is_estimated(listing, zap_page, complement, l
     )
     for _ in range(20):
         assert low <= ZapItem(listing, zap_page).street_number <= high
+
+
+def test_precision_is_kept(listing, zap_page):
+    assert ZapItem(listing, zap_page).precision == "exact"

@@ -41,6 +41,11 @@ urllib3.disable_warnings()
 # Highest street number considered real; larger ones are placeholders
 MAX_STREET_NUMBER = 15000
 
+# The search API refuses to page past from + size = 1500
+API_RESULT_CAP = 1500
+# Price bands narrower than this are not split any further (R$)
+MIN_PRICE_BAND_WIDTH = 100
+
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
 # and the flags depend on today's date. They are set when the row is first
@@ -48,6 +53,9 @@ MAX_STREET_NUMBER = 15000
 VOLATILE_LISTING_COLUMNS = (
     "latitude",
     "longitude",
+    # Derived from the coordinates; hashing it would rewrite every row once
+    # now that it is actually set
+    "precision",
     "street_number",
     "address",
     "new_listing",
@@ -94,6 +102,9 @@ class ZapNeighborhood:
         self.business_type = business_type
         self.unit_type = unit_type
         self.unit_type_v3 = unit_type_v3
+        # Flats, penthouses... come back from an APARTMENT search and are
+        # compared and deactivated together with the apartments
+        self.unit_types = extract.get_unit_type_family(unit_type)
         self.unit_subtype = unit_subtype
         self.usage_type = "RESIDENTIAL"
         self.max_price = max_price
@@ -139,6 +150,67 @@ class ZapNeighborhood:
         # only ever the one selected explicitly via ZAP_PROXY_URL in get_page
         session.trust_env = False
         return session
+
+    def fetch_pages(self):
+        """
+        Fetch every page of the search, without parsing the listings.
+
+        The API only pages through the first API_RESULT_CAP results, so a
+        price range holding more listings than that is split in two halves,
+        recursively, until each half fits. Only a band that cannot be split
+        any further leaves the search truncated.
+
+        Returns:
+            list of ZapPage: Pages with their raw listings, cheapest band first
+        """
+        bands = [(self.min_price, self.max_price)]
+        pages = []
+        while bands:
+            low, high = bands.pop(0)
+            band_pages, capped = self.fetch_price_band(low, high)
+            if capped and high - low > MIN_PRICE_BAND_WIDTH:
+                middle = (low + high) // 2
+                logger.info(
+                    f"\tMore than {API_RESULT_CAP} listings between R${low} and "
+                    f"R${high}: splitting at R${middle}"
+                )
+                bands[0:0] = [(low, middle), (middle + 1, high)]
+                continue
+            if capped:
+                self.search_was_truncated = True
+            pages.extend(band_pages)
+        return pages
+
+    def fetch_price_band(self, low, high):
+        """
+        Fetch the pages of one price band.
+
+        Returns:
+            tuple: The pages fetched, and whether the band holds more listings
+            than the API pages through (its pages are then incomplete)
+        """
+        pages = []
+        page_number = 0
+        while True:
+            logger.info(
+                f"\tGetting page {page_number} on {self.neighborhood} "
+                f"(R${low} to R${high})"
+            )
+            zap_page = ZapPage(page_number, self, min_price=low, max_price=high)
+            zap_page.get_page()
+            if zap_page.hit_pagination_cap:
+                return pages, True
+            zap_page.get_listings()
+            pages.append(zap_page)
+            # Read the total on the first page when the API gives one, so an
+            # oversized band is split before paging through all of it
+            if page_number == 0:
+                total = zap_page.get_total_count()
+                if total is not None and total > API_RESULT_CAP:
+                    return pages, True
+            if zap_page.check_if_search_ended():
+                return pages, False
+            page_number += 1
 
     def concat_zip_codes(self):
         """
@@ -245,7 +317,7 @@ class ZapNeighborhood:
                 "min_area": self.min_area,
                 "min_price": self.min_price,
                 "max_price": self.max_price,
-                "unit_type": self.unit_type,
+                "unit_types": self.unit_types,
             }
             # Only select necessary columns for quartile calculation
             listingd_on_db_sql_statement = """
@@ -255,7 +327,7 @@ class ZapNeighborhood:
                     city = %(city)s and
                     neighborhood = %(neighborhood)s and
                     business_type = %(business_type)s and
-                    unit_type = %(unit_type)s and
+                    unit_type = ANY(%(unit_types)s) and
                     is_active
             """
             listings_on_db = pd.read_sql(
@@ -296,7 +368,7 @@ class ZapNeighborhood:
                 "min_area": self.min_area,
                 "min_price": self.min_price,
                 "max_price": self.max_price,
-                "unit_type": self.unit_type,
+                "unit_types": self.unit_types,
             }
             # Only select price_per_area for outlier detection
             listings_on_db_sql_statement = """
@@ -306,7 +378,7 @@ class ZapNeighborhood:
                     city = %(city)s and
                     neighborhood = %(neighborhood)s and
                     business_type = %(business_type)s and
-                    unit_type = %(unit_type)s and
+                    unit_type = ANY(%(unit_types)s) and
                     price >= %(min_price)s and
                     price <= %(max_price)s and
                     total_area_m2 >= %(min_area)s and
@@ -337,7 +409,7 @@ class ZapNeighborhood:
             threshold_low = q_low - inter_q_range * 1.5
             outlier_listings = search_listings[
                 (search_listings["price_per_area"] > threshold_high)
-                & (search_listings["price_per_area"] < threshold_low)
+                | (search_listings["price_per_area"] < threshold_low)
             ]["listing_id"]
             # Removing price_per_area outlier listings
             cleaned_listings = search_listings.loc[
@@ -416,7 +488,7 @@ class ZapNeighborhood:
                         and neighborhood ilike :neighborhood
                         and business_type ilike :business_type
                         and city ilike :city
-                        and unit_type ilike '%' || :unit_type || '%'
+                        and unit_type = ANY(:unit_types)
                         and listing_id <> ALL(:listings_to_keep)
                     """
                 ),
@@ -424,7 +496,7 @@ class ZapNeighborhood:
                     "neighborhood": self.neighborhood,
                     "business_type": self.business_type,
                     "city": self.city,
-                    "unit_type": self.unit_type,
+                    "unit_types": self.unit_types,
                     "listings_to_keep": listings_to_keep,
                 },
             )
@@ -571,7 +643,7 @@ class ZapPage:
     Zap Imoveis page object
     """
 
-    def __init__(self, page_number, zap_search):
+    def __init__(self, page_number, zap_search, min_price=None, max_price=None):
 
         self.page_number = page_number
         self.zap_search = zap_search
@@ -584,8 +656,13 @@ class ZapPage:
         self.unit_subtype = zap_search.unit_subtype
         self.unit_type_v3 = zap_search.unit_type_v3
         self.min_area = zap_search.min_area
-        self.min_price = zap_search.min_price
-        self.max_price = zap_search.max_price
+        # A page can cover only part of the search's price range, see
+        # ZapNeighborhood.fetch_pages
+        self.min_price = zap_search.min_price if min_price is None else min_price
+        self.max_price = zap_search.max_price if max_price is None else max_price
+        self.page_data = {}
+        # Set when the API refuses to page this far
+        self.hit_pagination_cap = False
         self.zip_code_to_add = {}
         self.zap_items_to_add = []
         self.listings_to_check = []
@@ -672,7 +749,7 @@ class ZapPage:
             logger.info(
                 f"\t\tReached the API pagination cap at offset {initial_listing}"
             )
-            self.zap_search.search_was_truncated = True
+            self.hit_pagination_cap = True
             self.page_data = {}
             return
         try:
@@ -694,6 +771,13 @@ class ZapPage:
         )
         if listings is not None:
             self.listings = listings
+
+    def get_total_count(self):
+        """
+        Number of listings matching the search, when the API reports it
+        """
+        total = self.page_data.get("search", {}).get("totalCount")
+        return total if isinstance(total, int) else None
 
     def add_zip_code(self, zip_code, complement):
         """
@@ -786,7 +870,6 @@ class ZapItem:
         self.location_type = self.get_location_type()
         self.address = self.get_complete_address()
         self.latitude, self.longitude = self.get_longitude_latitude()
-        self.precision = None
         self.green_density, self.is_next_to_park = self.get_sat_image_analysis_metrics()
         self.n_nearby_bus_lanes = self.get_number_of_nearby_bus_lines()
         self.is_quiet = self.is_quiet_location()

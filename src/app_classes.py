@@ -9,6 +9,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from src.database import db_manager
+from src.unit_types import UNIT_TYPE_FAMILIES
 
 load_dotenv()
 
@@ -215,11 +216,11 @@ class App:
                     # Determine the condition based on the selection
                     if unit_type == ["Apartamentos"]:
                         unit_type_filter = self.data["unit_type"].isin(
-                            ["APARTMENT", "FLAT", "PENTHOUSE"]
+                            UNIT_TYPE_FAMILIES["APARTMENT"]
                         )
                     elif unit_type == ["Casas"]:
                         unit_type_filter = self.data["unit_type"].isin(
-                            ["HOME", "CONDOMINIUM"]
+                            UNIT_TYPE_FAMILIES["HOME"]
                         )
                     else:
                         unit_type_filter = True  # Show all rows
