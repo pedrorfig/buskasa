@@ -5,6 +5,7 @@ import json
 import logging
 import random
 import sys
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -127,9 +128,18 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     return n_scraped - n_failed
 
 
-def run_search(search, defaults, session_number):
+def same_name(a, b):
+    """Whether two place names match, ignoring case, accents and spaces."""
+    def normalise(name):
+        name = unicodedata.normalize("NFKD", name.strip().casefold())
+        return "".join(c for c in name if not unicodedata.combining(c))
+    return normalise(a) == normalise(b)
+
+
+def run_search(search, defaults, session_number, only_neighborhoods=None):
     """
-    Run one search from the config over all of its neighbourhoods.
+    Run one search from the config over all of its neighbourhoods, or only
+    over those in `only_neighborhoods`.
 
     Returns:
         int: Number of listings parsed, before any cleaning
@@ -146,6 +156,12 @@ def run_search(search, defaults, session_number):
         neighborhoods = extract.get_neighborhoods_from_city_and_state(
             search["state"], search["city"]
         )
+
+    if only_neighborhoods:
+        neighborhoods = [
+            n for n in neighborhoods
+            if any(same_name(n, wanted) for wanted in only_neighborhoods)
+        ]
 
     n_parsed = 0
     for neighborhood in neighborhoods:
@@ -175,6 +191,22 @@ def load_searches(config_path, only=None):
     return config.get("defaults", {}), searches
 
 
+def searches_with_neighborhoods(searches, wanted):
+    """
+    Keep the searches that cover at least one of the wanted neighbourhoods,
+    failing on a name no search covers (most likely a typo).
+    """
+    def covers(search, name):
+        return any(same_name(n, name) for n in search.get("neighborhoods") or [])
+
+    unknown = [name for name in wanted if not any(covers(s, name) for s in searches)]
+    if unknown:
+        raise ValueError(
+            f"No selected search covers these neighbourhoods: {', '.join(unknown)}"
+        )
+    return [s for s in searches if any(covers(s, name) for name in wanted)]
+
+
 def main(argv=None):
     """
     Run every search in the config, then refresh the per-city groupings.
@@ -189,12 +221,18 @@ def main(argv=None):
         help="Run only this search id (repeatable)",
     )
     parser.add_argument(
+        "--neighborhood", action="append", metavar="NAME",
+        help="Run only this neighbourhood of the selected searches (repeatable)",
+    )
+    parser.add_argument(
         "--failed-searches-file", metavar="PATH",
         help="Write the ids of failed searches here, one per line, to retry them",
     )
     args = parser.parse_args(argv)
 
     defaults, searches = load_searches(args.config, args.only)
+    if args.neighborhood:
+        searches = searches_with_neighborhoods(searches, args.neighborhood)
     # Random session number, shared by every search in this run
     session_number = random.randint(0, 1000000)
 
@@ -203,7 +241,7 @@ def main(argv=None):
     for index, search in enumerate(searches):
         logger.info(f"Running search {search['id']}")
         try:
-            n_parsed = run_search(search, defaults, session_number)
+            n_parsed = run_search(search, defaults, session_number, args.neighborhood)
         except ScraperBlockedError as error:
             # Every later request from this machine would be blocked too
             logger.error(f"{error}. Stopping: the remaining searches would be blocked as well")
