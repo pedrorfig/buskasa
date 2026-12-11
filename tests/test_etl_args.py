@@ -31,3 +31,29 @@ def test_run_search_scrapes_only_the_chosen_neighbourhood(monkeypatch):
     defaults = {"min_area": 30, "min_price": 1, "max_price": 2}
     assert etl.run_search(search, defaults, 1, ["Bela Vista"]) == 1
     assert scraped == ["Bela Vista"]
+
+
+def test_each_search_gets_its_city_address_point(tmp_path):
+    config = tmp_path / "searches.yaml"
+    config.write_text(
+        "address_points:\n  Rio de Janeiro: [-22.9, -43.1]\n"
+        "searches:\n"
+        "  - {id: rj, city: Rio de Janeiro, unit_type: APARTMENT, business_type: SALE, neighborhoods: [Botafogo]}\n"
+        "  - {id: bh, city: Belo Horizonte, unit_type: HOME, business_type: RENTAL, neighborhoods: [Savassi]}\n"
+    )
+    _, searches = etl.load_searches(config)
+    assert searches[0]["address_point"] == [-22.9, -43.1]
+    assert searches[1]["address_point"] is None  # falls back to the default
+
+
+def test_run_summary_is_a_markdown_table():
+    from datetime import datetime, timedelta
+    start = datetime(2026, 12, 11, 6)
+    stats = etl.SearchStats(neighborhoods=2, scraped=100, parse_failed=3, saved=90,
+                            written=10, deactivated=4)
+    row = {"search_id": "rj", "outcome": "ok", "started_at": start,
+           "finished_at": start + timedelta(minutes=12), **etl.asdict(stats)}
+    lines = etl.summary_markdown([row]).splitlines()
+    assert lines[0].startswith("| search_id | outcome | minutes | neighborhoods")
+    assert lines[2] == "| rj | ok | 12.0 | 2 | 0 | 100 | 3 | 90 | 10 | 4 |"
+    assert stats.parsed == 97

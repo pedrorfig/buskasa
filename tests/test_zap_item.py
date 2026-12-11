@@ -74,3 +74,32 @@ def test_placeholder_street_number_is_estimated(listing, zap_page, complement, l
 
 def test_precision_is_kept(listing, zap_page):
     assert ZapItem(listing, zap_page).precision == "exact"
+
+
+@pytest.mark.parametrize(
+    "given, estimated",
+    [("120", False), ("99999", True), ("", True), ("s/n", True)],
+)
+def test_street_number_is_flagged_when_estimated(listing, zap_page, given, estimated):
+    listing["link"]["data"]["streetNumber"] = given
+    zap_page.zap_search.existing_zip_codes = pd.DataFrame(
+        {"complement": ["de 200 a 400"]}, index=[listing["listing"]["address"]["zipCode"]]
+    )
+    assert ZapItem(listing, zap_page).street_number_is_estimated is estimated
+
+
+def test_listings_with_estimated_numbers_are_deduplicated(zap_page):
+    """Two ads of one home, each given a different random number, are one."""
+    same_home = dict(bedrooms=2, bathrooms=1, total_area_m2=70,
+                     street_address="Rua X", floor=3)
+    zap_page.zap_search.listings_to_add = pd.DataFrame([
+        dict(same_home, listing_id="a", price=1000, street_number=210, street_number_is_estimated=True),
+        dict(same_home, listing_id="b", price=900, street_number=380, street_number_is_estimated=True),
+        # Real, different numbers are different buildings
+        dict(same_home, listing_id="c", price=950, street_number=10, street_number_is_estimated=False),
+        dict(same_home, listing_id="d", price=950, street_number=12, street_number_is_estimated=False),
+    ])
+    zap_page.zap_search.remove_duplicated_listings()
+    kept = zap_page.zap_search.listings_to_add
+    assert sorted(kept["listing_id"]) == ["b", "c", "d"]
+    assert "_number_key" not in kept.columns

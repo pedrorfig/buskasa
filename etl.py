@@ -3,9 +3,12 @@
 import argparse
 import json
 import logging
+import os
 import random
 import sys
 import unicodedata
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -16,6 +19,8 @@ load_dotenv()
 
 from src import extract, transform  # noqa: E402
 from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood  # noqa: E402
+from src.database import db_manager  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 
 # Configure logging
 logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s", level=logging.INFO)
@@ -23,6 +28,22 @@ logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s"
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = Path(__file__).parent / "config" / "searches.yaml"
+
+
+@dataclass
+class SearchStats:
+    """What one search did, summed over its neighbourhoods."""
+    neighborhoods: int = 0
+    truncated: int = 0
+    scraped: int = 0
+    parse_failed: int = 0
+    saved: int = 0
+    written: int = 0
+    deactivated: int = 0
+
+    @property
+    def parsed(self):
+        return self.scraped - self.parse_failed
 
 
 def describe_shape(value, depth=0, max_depth=5):
@@ -43,13 +64,17 @@ def describe_shape(value, depth=0, max_depth=5):
     return type(value).__name__
 
 
-def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, session_number):
+def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price,
+                        session_number, stats=None):
     """
     Scrape every page of one neighbourhood, clean the listings and save them.
+    What it did is added to `stats` as it goes, so a search that fails
+    half-way still reports the neighbourhoods it finished.
 
     Returns:
         int: Number of listings parsed, before any cleaning
     """
+    stats = stats if stats is not None else SearchStats()
     unit_type = search["unit_type"]
     # Initialize a ZapNeighborhood item that
     # consists of searching a whole neighborhood
@@ -65,6 +90,7 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
         min_price,
         min_area,
         session_number,
+        address_point=search.get("address_point"),
     )
     # Get existing zip codes from a neighborhood
     zap_neighborhood.get_existing_zip_codes()
@@ -115,6 +141,13 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price, se
     zap_neighborhood.save_traffic_analysis_to_db()
     zap_neighborhood.save_listings_to_db()
     zap_neighborhood.save_zip_codes_to_db()
+    stats.neighborhoods += 1
+    stats.truncated += zap_neighborhood.search_was_truncated
+    stats.scraped += n_scraped
+    stats.parse_failed += n_failed
+    stats.saved += zap_neighborhood.n_saved
+    stats.written += zap_neighborhood.n_written
+    stats.deactivated += zap_neighborhood.n_deactivated
     return n_scraped - n_failed
 
 
@@ -126,7 +159,7 @@ def same_name(a, b):
     return normalise(a) == normalise(b)
 
 
-def run_search(search, defaults, session_number, only_neighborhoods=None):
+def run_search(search, defaults, session_number, only_neighborhoods=None, stats=None):
     """
     Run one search from the config over all of its neighbourhoods, or only
     over those in `only_neighborhoods`.
@@ -158,7 +191,7 @@ def run_search(search, defaults, session_number, only_neighborhoods=None):
         neighborhood = neighborhood.strip()
         logger.info(f"Getting listings from neighborhood {neighborhood}")
         n_parsed += scrape_neighborhood(
-            search, neighborhood, min_area, min_price, max_price, session_number
+            search, neighborhood, min_area, min_price, max_price, session_number, stats
         )
     return n_parsed
 
@@ -168,7 +201,9 @@ def load_searches(config_path, only=None):
     with open(config_path, encoding="utf-8") as f:
         config = yaml.safe_load(f)
     searches = config["searches"]
+    address_points = config.get("address_points") or {}
     for search in searches:
+        search.setdefault("address_point", address_points.get(search["city"]))
         if search["unit_type"] not in ("APARTMENT", "HOME"):
             raise ValueError(f"{search['id']}: unit_type must be APARTMENT or HOME")
         if search["business_type"] not in ("SALE", "RENTAL"):
@@ -195,6 +230,51 @@ def searches_with_neighborhoods(searches, wanted):
             f"No selected search covers these neighbourhoods: {', '.join(unknown)}"
         )
     return [s for s in searches if any(covers(s, name) for name in wanted)]
+
+
+def record_runs(rows):
+    """
+    Keep one row per search in etl_runs, so the history of the runs can be
+    queried (and, later, the app can say when the data was updated). A
+    failure here is logged but does not fail the run.
+    """
+    if not rows:
+        return
+    try:
+        with db_manager.get_transaction() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO etl_runs (
+                        run_id, search_id, neighborhood_filter, started_at,
+                        finished_at, outcome, neighborhoods, truncated, scraped,
+                        parse_failed, saved, written, deactivated
+                    ) VALUES (
+                        :run_id, :search_id, :neighborhood_filter, :started_at,
+                        :finished_at, :outcome, :neighborhoods, :truncated, :scraped,
+                        :parse_failed, :saved, :written, :deactivated
+                    )
+                    """
+                ),
+                rows,
+            )
+    except Exception:
+        logger.exception("Could not record the run summary in etl_runs")
+
+
+def summary_markdown(rows):
+    """The run summary as a Markdown table, for the workflow's summary page."""
+    columns = ["search_id", "outcome", "minutes"] + [f.name for f in fields(SearchStats)]
+    lines = [
+        "| " + " | ".join(columns) + " |",
+        "|" + "---|" * len(columns),
+    ]
+    for row in rows:
+        minutes = (row["finished_at"] - row["started_at"]).total_seconds() / 60
+        values = [row["search_id"], row["outcome"], f"{minutes:.1f}"]
+        values += [str(row[f.name]) for f in fields(SearchStats)]
+        lines.append("| " + " | ".join(values) + " |")
+    return "\n".join(lines) + "\n"
 
 
 def main(argv=None):
@@ -227,26 +307,45 @@ def main(argv=None):
     session_number = random.randint(0, 1000000)
 
     results = {}
+    summary = []
     succeeded_cities = set()
+
+    def summarise(search_id, outcome, stats, started_at):
+        summary.append({
+            "run_id": os.getenv("GITHUB_RUN_ID"),
+            "search_id": search_id,
+            "neighborhood_filter": ", ".join(args.neighborhood or []) or None,
+            "started_at": started_at,
+            "finished_at": datetime.now(timezone.utc),
+            "outcome": outcome,
+            **asdict(stats),
+        })
+
     for index, search in enumerate(searches):
         logger.info(f"Running search {search['id']}")
+        started_at = datetime.now(timezone.utc)
+        stats = SearchStats()
         try:
-            n_parsed = run_search(search, defaults, session_number, args.neighborhood)
+            n_parsed = run_search(search, defaults, session_number, args.neighborhood, stats)
         except ScraperBlockedError as error:
             # Every later request from this machine would be blocked too
             logger.error(f"{error}. Stopping: the remaining searches would be blocked as well")
             for blocked in searches[index:]:
                 results[blocked["id"]] = "blocked"
+            summarise(search["id"], "blocked", stats, started_at)
             break
         except Exception:
             logger.exception(f"Search {search['id']} failed")
             results[search["id"]] = "failed"
+            summarise(search["id"], "failed", stats, started_at)
             continue
         if n_parsed == 0:
             logger.error(f"Search {search['id']} returned no listings that could be parsed")
             results[search["id"]] = "no listings"
+            summarise(search["id"], "no listings", stats, started_at)
             continue
         results[search["id"]] = f"{n_parsed} listings"
+        summarise(search["id"], "ok", stats, started_at)
         succeeded_cities.add(search["city"])
 
     # Groupings are relative to the whole city, so they run once per city
@@ -260,6 +359,12 @@ def main(argv=None):
     logger.info("Summary:")
     for search_id, outcome in results.items():
         logger.info(f"\t{search_id}: {outcome}")
+    record_runs(summary)
+    # Shown on the workflow run's page
+    step_summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if step_summary and summary:
+        with open(step_summary, "a", encoding="utf-8") as f:
+            f.write(summary_markdown(summary))
 
     failed = [
         sid for sid, outcome in results.items()

@@ -83,6 +83,10 @@ python etl.py --only sp-apartment-sale --neighborhood "Bela Vista"
 
 The GitHub Actions workflow `.github/workflows/daily_etl.yml` runs it every Monday. It can also be started by hand from the Actions tab, with an optional list of search ids and an optional comma-separated list of neighbourhoods. The run fails if any search errors or returns no listings, so a broken scraper shows up as a failed run.
 
+Each search adds a row to the `etl_runs` table (neighbourhoods done, listings scraped, saved, new or changed, deactivated, and how many neighbourhoods hit ZAP's 1500-result cap). On GitHub the same numbers appear as a table on the run's summary page.
+
+Each city's search location (`addressPointLat/Lon`, which the API seems to require) is set under `address_points` in `config/searches.yaml`.
+
 The script will:
 - Scrape property listings from ZAP Imóveis
 - Process and clean the data
