@@ -481,10 +481,11 @@ class ZapNeighborhood:
                 # Cheapest first; among equal prices the lowest id, so the
                 # same ad is kept every run whatever order ZAP returns them in
                 .sort_values(["price", "listing_id"], kind="stable")
+                # Bathrooms are left out: agencies count them differently
+                # for the same home (one ad says 1, another 3)
                 .drop_duplicates(
                     subset=[
                         "bedrooms",
-                        "bathrooms",
                         "total_area_m2",
                         "street_address",
                         "_number_key",

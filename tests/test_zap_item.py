@@ -137,3 +137,17 @@ def test_same_duplicate_is_kept_whatever_the_order(zap_page):
         zap_page.zap_search.remove_duplicated_listings()
         kept.update(zap_page.zap_search.listings_to_add["listing_id"])
     assert kept == {"2900000001"}
+
+
+def test_ads_counting_bathrooms_differently_are_duplicates(zap_page):
+    """Two agencies' ads of one house: same street, number, size and rooms."""
+    same_home = dict(bedrooms=3, total_area_m2=240, street_address="Rua X", floor=0,
+                     street_number=487, street_number_is_estimated=False)
+    zap_page.zap_search.listings_to_add = pd.DataFrame([
+        dict(same_home, listing_id="a", bathrooms=3, price=1325000),
+        dict(same_home, listing_id="b", bathrooms=1, price=1200000),
+        # Another size at the same address is another home
+        dict(same_home, listing_id="c", bathrooms=1, price=1200000, total_area_m2=180),
+    ])
+    zap_page.zap_search.remove_duplicated_listings()
+    assert sorted(zap_page.zap_search.listings_to_add["listing_id"]) == ["b", "c"]
