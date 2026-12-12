@@ -623,11 +623,21 @@ class App:
         fig.update_yaxes(showgrid=False, visible=False, showticklabels=False)
         fig.update_xaxes(showgrid=False, visible=False, showticklabels=False)
 
-        st.plotly_chart(
+        # Clicking a listing reruns the map's fragment with it selected
+        event = st.plotly_chart(
             fig,
             config={"displayModeBar": False, "scrollZoom": True},
             use_container_width=True,
+            on_select="rerun",
+            selection_mode="points",
+            key="listings_map",
         )
+        points = [
+            point for point in event.selection.points
+            # Trace 0 holds the listings; the others only draw the legend
+            if point.get("curve_number") == 0 and point.get("customdata")
+        ]
+        st.session_state.selected_listing = points[0]["customdata"][5] if points else None
 
         return
 
@@ -640,31 +650,44 @@ class App:
         if data.empty:
             return
         best = data.sort_values("below_median_pct", ascending=False).head(MAX_CARDS)
-        is_sale = st.session_state.business_type == "SALE"
+        # The listing clicked on the map, if it is still among the filtered
+        selected_id = st.session_state.get("selected_listing")
+        selected = data.loc[selected_id] if selected_id in data.index else None
+        if selected is not None:
+            best = best.drop(index=selected_id, errors="ignore")
         st.markdown(f"**Melhores negócios** · {len(best)} de {len(data)}")
         with st.container(height=CARDS_HEIGHT, border=False, key="listing_cards"):
+            if selected is not None:
+                st.caption("Selecionado no mapa")
+                self.create_listing_card(selected, highlighted=True)
+                st.divider()
             for _, listing in best.iterrows():
-                with st.container(border=True):
-                    if isinstance(listing["photo_url"], str):
-                        st.image(listing["photo_url"], use_container_width=True)
-                    price = format_brl(listing["price"])
-                    st.markdown(f"#### {price}{'' if is_sale else ' /mês'}")
-                    below = listing["below_median_pct"]
-                    if pd.notna(below) and below > 0:
-                        st.badge(
-                            f"{below:.0f}% abaixo da mediana do bairro",
-                            icon=":material/trending_down:",
-                            color="green",
-                        )
-                    details = [
-                        listing["neighborhood"],
-                        f"{listing['total_area_m2']:.0f} m²",
-                        f"{listing['bedrooms']:.0f} quarto{'s' if listing['bedrooms'] != 1 else ''}",
-                        f"{format_brl(listing['price_per_area'])}/m²",
-                    ]
-                    st.caption(" · ".join(details))
-                    if isinstance(listing["url"], str):
-                        st.link_button("Ver anúncio", listing["url"], use_container_width=True)
+                self.create_listing_card(listing)
+
+    def create_listing_card(self, listing, highlighted=False):
+        """One listing's card: photo, price, how good a deal, details, link."""
+        is_sale = st.session_state.business_type == "SALE"
+        with st.container(border=True, key="selected_card" if highlighted else None):
+            if isinstance(listing["photo_url"], str):
+                st.image(listing["photo_url"], use_container_width=True)
+            price = format_brl(listing["price"])
+            st.markdown(f"#### {price}{'' if is_sale else ' /mês'}")
+            below = listing["below_median_pct"]
+            if pd.notna(below) and below > 0:
+                st.badge(
+                    f"{below:.0f}% abaixo da mediana do bairro",
+                    icon=":material/trending_down:",
+                    color="green",
+                )
+            details = [
+                listing["neighborhood"],
+                f"{listing['total_area_m2']:.0f} m²",
+                f"{listing['bedrooms']:.0f} quarto{'s' if listing['bedrooms'] != 1 else ''}",
+                f"{format_brl(listing['price_per_area'])}/m²",
+            ]
+            st.caption(" · ".join(details))
+            if isinstance(listing["url"], str):
+                st.link_button("Ver anúncio", listing["url"], use_container_width=True)
 
     @st.fragment
     def load_listings_map(self):

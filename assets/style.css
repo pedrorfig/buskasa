@@ -36,3 +36,9 @@ div[data-testid="stForm"] {
 .st-key-listing_cards {
     padding-right: 0.75rem;
 }
+
+/* The card of the listing clicked on the map */
+/* (Streamlit draws the border on the wrapper two levels up) */
+div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-selected_card) {
+    border: 2px solid #1c83e1;
+}

@@ -76,7 +76,9 @@
    - **Listing cards** (on the branch): the ETL stores the first photo (`photo_url`, migration `20261212_photo_url.sql`), filled in on existing rows without a full rewrite. Beside the map, the 30 best deals of the current filters, each with photo, price, "N% abaixo da mediana do bairro" (median over all active listings of the same kind in the neighbourhood), details and a link.
      Merged as PR #13; full run 49028632473 started to fill in the photos.
    - **All filters in the link** (on the branch): bairro, local, imovel, quartos, area_min/area_max, preco_max, m2_max, verde, movimento, reformado. A link opens with them applied; "Filtrar anúncios" writes them to the address. Only set filters apply, so listings with blank fields are no longer at risk of being hidden. Rentals' price slider now rounds up, so the dearest listing is no longer cut off.
-   - Next: clicking a map point to show its card;
+     Merged as PR #14.
+   - **Click a listing on the map to see its card** (on the branch): the clicked listing's card shows first, under "Selecionado no mapa", with a blue border; the other markers fade until the map is double-clicked.
+   - Next: Phases 4–6 (login with seen/hidden and alerts, light and negotiation filters, natural-language filter);
    - Phases 4–6.
 
 ## Context
