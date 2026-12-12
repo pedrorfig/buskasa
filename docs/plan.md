@@ -56,13 +56,23 @@
    - In the same PR, refresh `docs/plan.md` from this plan.
    - Check: `actionlint` if available, plus a YAML parse. Then the user runs one neighbourhood (e.g. Botafogo) to see a green run. A block only shows on a real run, so the next one that hits a block will show the retry path.
    - **Duplicates that count bathrooms differently** (asked by the user, same PR): two agencies' ads of one Vila Mariana house (same street, number, 240 m², 3 bedrooms) said 1 and 3 bathrooms, so both passed. Bathrooms leave the duplicate key. Among active listings this merges about 4,600 more ads (1,500 of them shown), with a median price gap of 7% between the twins.
+   - **Check run after #11 merged (asked by the user: "run the workflow"):**
+     - Dispatch `daily_etl.yml` on master with `gh api -X POST repos/pedrorfig/buskasa/actions/workflows/daily_etl.yml/dispatches -f ref=master -f inputs[only]=sp-home-sale -f "inputs[neighborhoods]=Vila Mariana"`. If the token can't dispatch (403), tell the user to start it from the Actions tab with those two inputs.
+     - Wait for it with a background `until` loop on the run's status; no polling turns.
+     - Report the run's conclusion (green expected unless blocked), its `etl_runs` row (saved, written, deactivated), and the state of the two Rua Caravelas 487 ads: only the R$1,200,000 one should be active.
 2. **Next full run** (Monday's schedule or by hand): the first true steady-state check, now that every search has run once after #9 and #10.
    - In `etl_runs`, `written` should be a small share of `saved`. If it isn't, find which columns change: keep a one-off copy of one neighbourhood's hashed columns, rerun it, compare column by column, then drop the copy (ask first, as it writes to production).
    - `n_dead_tup` and size of `fact_listings`, plus the Supabase Disk IO graph (the user checks it in the dashboard).
    - Run time stays well under 180 min; yesterday the retry took 1h52 for everything.
 3. **Then:**
-   - Phase 2b: VivaReal first, with the same glue-api and `portal=VIVAREAL`, plus cross-source dedupe;
-   - Phase 3: app quick wins, including the `business_type` colour bug in `create_listings_map`;
+   - ~~Phase 2b: VivaReal~~ **dropped** (probe, Dec 12): same `totalCount` as ZAP in 4 searches, and all but 6 of 2,396 source ids matched. It is the same inventory, so it adds nothing. Next source in order: Caixa CSV;
+   - Vila Mariana check after #11 (run 49003046206): green, retry skipped; only the R$1,200,000 Rua Caravelas 487 ad left active;
+   - Phase 3: app quick wins. **First PR done on the branch** (user's choice after VivaReal was dropped):
+     - sale map colours fixed (read `st.session_state.business_type`);
+     - map moved from `Scattermapbox` to `Scattermap` with free Carto tiles, so the app needs no Mapbox token (token removed from `.streamlit/config.toml`);
+     - listing count shown as "N anúncios", and an empty result says so instead of failing;
+     - `?cidade=sao-paulo&negocio=comprar` links skip the welcome dialog, and choosing there writes them to the address.
+     - Next: listing cards with a photo (needs the first photo URL stored by the ETL), a "below the neighbourhood median" badge, and the remaining filters in the link;
    - Phases 4–6.
 
 ## Context

@@ -15,7 +15,12 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-mapbox_token = os.environ["MAPBOX_TOKEN"]
+# Free map tiles from Carto, drawn with MapLibre: no token needed
+MAP_STYLE = "carto-positron"
+
+# What a shared link may say in its query string, as ?cidade=...&negocio=...
+CITY_PARAMS = {"sao-paulo": "São Paulo", "rio-de-janeiro": "Rio de Janeiro"}
+BUSINESS_PARAMS = {"comprar": "SALE", "alugar": "RENTAL"}
 
 
 # Expire the cache so the app picks up each ETL run. Without a TTL it kept
@@ -59,11 +64,17 @@ class App:
         self.city = None
         self.data = pd.DataFrame()
         self.filtered_data = pd.DataFrame()
-        self.business_type = None
         self.city_price_per_area_distribution = []
         self._engine = db_manager.get_engine()
 
     def create_login_modal(self):
+        # A link that names the city and the business type skips the welcome
+        if "business_type" not in st.session_state and "city" not in st.session_state:
+            city = CITY_PARAMS.get(st.query_params.get("cidade"))
+            business_type = BUSINESS_PARAMS.get(st.query_params.get("negocio"))
+            if city and business_type:
+                st.session_state.city = city
+                st.session_state.business_type = business_type
         if "business_type" not in st.session_state and "city" not in st.session_state:
 
             @st.dialog("🎉 Bem-vindo(a) ao Buskasa!", width="small")
@@ -99,16 +110,18 @@ class App:
 
                 with col2:
                     if st.button("Comprar", type="primary"):
-                        st.session_state.business_type = "SALE"
-                        st.session_state.city = city
-                        self.business_type = "SALE"
-                        st.rerun()
+                        choose(city, "SALE")
                 with col3:
                     if st.button("Alugar", type="primary"):
-                        st.session_state.business_type = "RENTAL"
-                        st.session_state.city = city
-                        self.business_type = "RENTAL"
-                        st.rerun()
+                        choose(city, "RENTAL")
+
+            def choose(city, business_type):
+                st.session_state.city = city
+                st.session_state.business_type = business_type
+                # Keep the choice in the address, so the page can be shared
+                st.query_params["cidade"] = {v: k for k, v in CITY_PARAMS.items()}[city]
+                st.query_params["negocio"] = {v: k for k, v in BUSINESS_PARAMS.items()}[business_type]
+                st.rerun()
 
             welcome()
 
@@ -362,13 +375,15 @@ class App:
                 self.filtered_data = self.data.loc[
                     self.data["city"] == st.session_state.city
                 ]
-            st.write(len(self.filtered_data))
+            n_listings = len(self.filtered_data)
+            st.caption(f"{n_listings:,} anúncio{'s' if n_listings != 1 else ''}".replace(",", "."))
 
     def create_listings_map(self):
 
-        mapbox_token = os.environ["MAPBOX_TOKEN"]
-
         data = self.filtered_data
+        if data.empty:
+            st.info("Nenhum anúncio com esses filtros.")
+            return
 
         custom_data = np.stack(
             (
@@ -398,7 +413,7 @@ class App:
         fig = go.Figure()
 
         fig.add_trace(
-            go.Scattermapbox(
+            go.Scattermap(
                 lat=data["latitude"],
                 lon=data["longitude"],
                 mode="markers",
@@ -406,7 +421,7 @@ class App:
                 customdata=custom_data,
                 hovertemplate=hover_template,
                 showlegend=False,
-                marker=go.scattermapbox.Marker(
+                marker=go.scattermap.Marker(
                     allowoverlap=True,
                     size=marker_size,
                     sizemin=6,
@@ -414,7 +429,9 @@ class App:
                     colorscale="Jet",
                     color=(
                         (data["price_per_area"] // 100) * 100
-                        if self.business_type == "SALE"
+                        # Read from the session: the App is rebuilt on every
+                        # rerun, so an attribute would always be unset here
+                        if st.session_state.business_type == "SALE"
                         else (data["price_per_area"] // 10) * 10
                     ),
                     cmin=min(price_per_area_colorbar),
@@ -436,9 +453,8 @@ class App:
             ),
             legend_title_text="Custo-benefício",
             showlegend=True,
-            mapbox=dict(
-                style="streets",
-                accesstoken=mapbox_token,
+            map=dict(
+                style=MAP_STYLE,
                 bearing=0,
                 center=dict(
                     lat=data["latitude"].median(), lon=data["longitude"].median()
