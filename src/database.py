@@ -232,7 +232,7 @@ def _reflect_table(name: str) -> Table:
     return Table(name, MetaData(), autoload_with=db_manager.get_engine())
 
 
-def upsert_listings(conn, records: list, update_columns: list) -> int:
+def upsert_listings(conn, records: list, update_columns: list, backfill_columns=()) -> int:
     """
     Insert listings, or update the existing row when its content changed.
 
@@ -244,6 +244,9 @@ def upsert_listings(conn, records: list, update_columns: list) -> int:
         conn: Open connection inside a transaction
         records (list): Rows as dicts, each with a `content_hash`
         update_columns (list): Columns to overwrite when the row changed
+        backfill_columns (list): Columns outside the hash, also written when
+            the row has none yet: adding one then fills old rows once,
+            without rewriting rows that already have it
 
     Returns:
         int: Number of rows inserted or updated
@@ -256,11 +259,16 @@ def upsert_listings(conn, records: list, update_columns: list) -> int:
     set_["content_hash"] = statement.excluded.content_hash
     set_["is_active"] = True
     set_["deactivated_at"] = None
+    where = (table.c.content_hash.is_distinct_from(statement.excluded.content_hash)) | (
+        table.c.is_active.is_(False)
+    )
+    for column in backfill_columns:
+        set_[column] = statement.excluded[column]
+        where = where | (table.c[column].is_(None) & statement.excluded[column].is_not(None))
     statement = statement.on_conflict_do_update(
         index_elements=["listing_id"],
         set_=set_,
-        where=(table.c.content_hash.is_distinct_from(statement.excluded.content_hash))
-        | (table.c.is_active.is_(False)),
+        where=where,
     ).returning(table.c.listing_id)
     written = 0
     # One statement per chunk keeps RETURNING simple and the payload bounded

@@ -22,6 +22,10 @@ MAP_STYLE = "carto-positron"
 CITY_PARAMS = {"sao-paulo": "São Paulo", "rio-de-janeiro": "Rio de Janeiro"}
 BUSINESS_PARAMS = {"comprar": "SALE", "alugar": "RENTAL"}
 
+# Listing cards beside the map: how many, and the height of their scroll box
+MAX_CARDS = 30
+CARDS_HEIGHT = 820
+
 
 # Expire the cache so the app picks up each ETL run. Without a TTL it kept
 # serving listings until the app restarted, long after they were deleted.
@@ -33,22 +37,48 @@ def get_listings(business_type, city):
     with db_manager.get_connection() as conn:
         listings = pd.read_sql(
             """
+            -- Median R$/m² of every active listing of the same kind (home or
+            -- apartment) in the neighbourhood, not only the ones shown
+            WITH medians AS (
+                SELECT
+                    neighborhood,
+                    unit_type = ANY(%(homes)s) AS is_home,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_area)
+                        AS neighborhood_median_price_per_area
+                FROM fact_listings
+                WHERE is_active
+                AND business_type = %(business_type)s
+                AND city = %(city)s
+                GROUP BY 1, 2
+            )
             SELECT
-                listing_id, city, neighborhood, location_type, unit_type,
-                bedrooms, total_area_m2, price, condo_fee, price_per_area,
-                green_density_grouped, n_nearby_bus_lanes_grouped, is_remodeled,
-                latitude, longitude, link
-            FROM fact_listings
-            WHERE price_per_area_in_first_quartile = True
-            AND is_active
-            AND business_type = %(business_type)s
-            AND city = %(city)s
-            AND unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
+                l.listing_id, l.city, l.neighborhood, l.location_type, l.unit_type,
+                l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
+                l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
+                l.latitude, l.longitude, l.link, l.url, l.photo_url,
+                m.neighborhood_median_price_per_area
+            FROM fact_listings l
+            LEFT JOIN medians m
+                ON m.neighborhood = l.neighborhood
+                AND m.is_home = (l.unit_type = ANY(%(homes)s))
+            WHERE l.price_per_area_in_first_quartile = True
+            AND l.is_active
+            AND l.business_type = %(business_type)s
+            AND l.city = %(city)s
+            AND l.unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
             """,
             con=conn,
             index_col="listing_id",
-            params={"business_type": business_type, "city": city},
+            params={
+                "business_type": business_type,
+                "city": city,
+                "homes": list(UNIT_TYPE_FAMILIES["HOME"]),
+            },
         )
+    # How far below its neighbourhood's median R$/m² each listing is, in %
+    listings["below_median_pct"] = (
+        (1 - listings["price_per_area"] / listings["neighborhood_median_price_per_area"]) * 100
+    ).round()
 
     logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
 
@@ -522,9 +552,53 @@ class App:
 
         return
 
+    def create_listing_cards(self):
+        """
+        Cards for the best deals among the filtered listings: those furthest
+        below their neighbourhood's median R$/m², with photo and link.
+        """
+        data = self.filtered_data
+        if data.empty:
+            return
+        best = data.sort_values("below_median_pct", ascending=False).head(MAX_CARDS)
+        is_sale = st.session_state.business_type == "SALE"
+        st.markdown(f"**Melhores negócios** · {len(best)} de {len(data)}")
+        with st.container(height=CARDS_HEIGHT, border=False, key="listing_cards"):
+            for _, listing in best.iterrows():
+                with st.container(border=True):
+                    if isinstance(listing["photo_url"], str):
+                        st.image(listing["photo_url"], use_container_width=True)
+                    price = format_brl(listing["price"])
+                    st.markdown(f"#### {price}{'' if is_sale else ' /mês'}")
+                    below = listing["below_median_pct"]
+                    if pd.notna(below) and below > 0:
+                        st.badge(
+                            f"{below:.0f}% abaixo da mediana do bairro",
+                            icon=":material/trending_down:",
+                            color="green",
+                        )
+                    details = [
+                        listing["neighborhood"],
+                        f"{listing['total_area_m2']:.0f} m²",
+                        f"{listing['bedrooms']:.0f} quarto{'s' if listing['bedrooms'] != 1 else ''}",
+                        f"{format_brl(listing['price_per_area'])}/m²",
+                    ]
+                    st.caption(" · ".join(details))
+                    if isinstance(listing["url"], str):
+                        st.link_button("Ver anúncio", listing["url"], use_container_width=True)
+
     @st.fragment
     def load_listings_map(self):
-        self.create_listings_map()
+        map_column, cards_column = st.columns([0.7, 0.3], gap="small")
+        with map_column:
+            self.create_listings_map()
+        with cards_column:
+            self.create_listing_cards()
+
+
+def format_brl(value):
+    """R$ 1.234.567, Brazilian style"""
+    return "R$ " + f"{value:,.0f}".replace(",", ".")
 
 
 class AppFormater:

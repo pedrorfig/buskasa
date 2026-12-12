@@ -72,7 +72,9 @@
      - map moved from `Scattermapbox` to `Scattermap` with free Carto tiles, so the app needs no Mapbox token (token removed from `.streamlit/config.toml`);
      - listing count shown as "N anúncios", and an empty result says so instead of failing;
      - `?cidade=sao-paulo&negocio=comprar` links skip the welcome dialog, and choosing there writes them to the address.
-     - Next: listing cards with a photo (needs the first photo URL stored by the ETL), a "below the neighbourhood median" badge, and the remaining filters in the link;
+     - Merged as PR #12.
+   - **Listing cards** (on the branch): the ETL stores the first photo (`photo_url`, migration `20261212_photo_url.sql`), filled in on existing rows without a full rewrite. Beside the map, the 30 best deals of the current filters, each with photo, price, "N% abaixo da mediana do bairro" (median over all active listings of the same kind in the neighbourhood), details and a link.
+   - Next: the remaining filters in the link, and clicking a map point to show its card;
    - Phases 4–6.
 
 ## Context

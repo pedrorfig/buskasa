@@ -248,3 +248,23 @@ def test_recording_a_bad_summary_does_not_raise():
 
     etl.record_runs([{"search_id": "rj"}])  # missing columns: logged, not raised
     assert query("SELECT * FROM etl_runs") == []
+
+
+def test_photo_is_filled_in_without_rewriting_unchanged_rows(listing, zap_page, caplog):
+    caplog.set_level("INFO")
+    # Saved before the ETL stored photos
+    no_photo = parse(listing, zap_page, "A")
+    no_photo.photo_url = None
+    save(zap_page, [no_photo, parse(listing, zap_page, "B")])
+    assert written_count(caplog) == 2
+
+    # Next run: A gets its photo once; B already had it, so is not rewritten
+    save(zap_page, [parse(listing, zap_page, "A"), parse(listing, zap_page, "B")])
+    assert written_count(caplog) == 1
+    assert query("select photo_url from fact_listings where listing_id = 'A'")[0]["photo_url"]
+
+    # And a new photo alone does not rewrite a row that has one
+    other_photo = parse(listing, zap_page, "A")
+    other_photo.photo_url = "https://example.com/other.jpg"
+    save(zap_page, [other_photo, parse(listing, zap_page, "B")])
+    assert written_count(caplog) == 0
