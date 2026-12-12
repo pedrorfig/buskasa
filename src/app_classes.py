@@ -22,6 +22,45 @@ MAP_STYLE = "carto-positron"
 CITY_PARAMS = {"sao-paulo": "São Paulo", "rio-de-janeiro": "Rio de Janeiro"}
 BUSINESS_PARAMS = {"comprar": "SALE", "alugar": "RENTAL"}
 
+# Filters a shared link may carry, as words people can read in the address
+UNIT_TYPE_PARAMS = {"apartamentos": "Apartamentos", "casas": "Casas"}
+GREEN_DENSITY_PARAMS = {
+    "urbano": "Pouco Verde",
+    "balanceado": "Moderadamente Verde",
+    "arborizado": "Bastante Verde",
+}
+MOVEMENT_PARAMS = {
+    "muito-calmo": "Muito Calmo",
+    "calmo": "Calmo",
+    "movimentado": "Movimentado",
+    "agitado": "Agitado",
+}
+
+
+def link_choices(name, options, names=None):
+    """
+    The choices a link gives for a filter, keeping only valid ones. With
+    `names`, the link uses those words for the options (word -> option).
+    """
+    values = st.query_params.get_all(name)
+    if names:
+        values = [names[v] for v in values if v in names]
+    return [v for v in values if v in list(options)]
+
+
+def link_number(name, low, high, default):
+    """A number a link gives for a filter, kept within the slider's range."""
+    try:
+        return min(max(type(default)(float(st.query_params[name])), low), high)
+    except (KeyError, ValueError):
+        return default
+
+
+def words_for(options, names):
+    """The link words for the chosen options."""
+    return [word for word, option in names.items() if option in options]
+
+
 # Listing cards beside the map: how many, and the height of their scroll box
 MAX_CARDS = 30
 CARDS_HEIGHT = 820
@@ -213,6 +252,8 @@ class App:
 
             self.filtered_data = self.data.copy()
 
+            # What the filters say, for the link (only those that filter)
+            link = {}
             with st.form("listing_filters"):
                 st.header("Filtros")
                 with st.expander(
@@ -226,26 +267,28 @@ class App:
 
                     # Create neighborhood filter
                     st.markdown("Bairro")
+                    neighborhood_options = sorted(self.data["neighborhood"].unique())
                     neighborhood = st.multiselect(
                         "Bairro",
-                        options=sorted(self.data["neighborhood"].unique()),
+                        options=neighborhood_options,
+                        default=link_choices("bairro", neighborhood_options),
                         placeholder="Selecione um bairro",
                         label_visibility="collapsed",
                     )
-                    if not neighborhood:
-                        neighborhood = self.data["neighborhood"].unique()
+                    link["bairro"] = neighborhood
 
                     st.divider()
                     # Type of street location filter
                     st.markdown("Tipo de Localização")
+                    location_type_options = list(self.data["location_type"].dropna().unique())
                     location_type = st.multiselect(
                         "Location Type",
-                        options=self.data["location_type"].unique(),
+                        options=location_type_options,
+                        default=link_choices("local", location_type_options),
                         placeholder="Selecione um tipo de localização",
                         label_visibility="collapsed",
                     )
-                    if not location_type:
-                        location_type = self.data["location_type"].unique()
+                    link["local"] = location_type
                 with st.expander(
                     "Características do Imóvel", expanded=False, icon=":material/home:"
                 ):
@@ -253,9 +296,13 @@ class App:
                     unit_type = st.multiselect(
                         label="Tipo de imóvel",
                         options=["Apartamentos", "Casas"],
+                        default=link_choices(
+                            "imovel", ["Apartamentos", "Casas"], UNIT_TYPE_PARAMS
+                        ),
                         placeholder="Apartamentos e Casas",
                         label_visibility="collapsed",
                     )
+                    link["imovel"] = words_for(unit_type, UNIT_TYPE_PARAMS)
                     # Determine the condition based on the selection
                     if unit_type == ["Apartamentos"]:
                         unit_type_filter = self.data["unit_type"].isin(
@@ -269,57 +316,64 @@ class App:
                         unit_type_filter = True  # Show all rows
                     st.divider()
                     st.markdown("Número de quartos")
+                    bedroom_options = sorted(self.data["bedrooms"].dropna().unique())
+                    bedrooms_wanted = link_number(
+                        "quartos", bedroom_options[0], bedroom_options[-1], float(bedroom_options[0])
+                    )
                     number_bedrooms = st.selectbox(
                         "Number of Bedrooms",
-                        options=sorted(self.data["bedrooms"].unique(), reverse=False),
+                        options=bedroom_options,
+                        index=next(
+                            (i for i, n in enumerate(bedroom_options) if n >= bedrooms_wanted), 0
+                        ),
                         placeholder="Selecione um número de quartos",
                         label_visibility="collapsed",
                         format_func=lambda x: f"{int(x)}+" if x == x else None,
                         key="number_bedrooms",
                     )
+                    if number_bedrooms != bedroom_options[0]:
+                        link["quartos"] = int(number_bedrooms)
                     st.divider()
                     st.markdown("Área (m²)")
+                    area_low = math.floor(self.data["total_area_m2"].min() / 50) * 50
+                    area_high = math.ceil(self.data["total_area_m2"].max() / 50) * 50
                     area = st.slider(
                         "Area",
-                        min_value=math.floor(self.data["total_area_m2"].min() / 50)
-                        * 50,
-                        max_value=math.ceil(self.data["total_area_m2"].max() / 50) * 50,
+                        min_value=area_low,
+                        max_value=area_high,
                         value=(
-                            math.floor(self.data["total_area_m2"].min() / 50) * 50,
-                            math.ceil(self.data["total_area_m2"].max() / 50) * 50,
+                            link_number("area_min", area_low, area_high, area_low),
+                            link_number("area_max", area_low, area_high, area_high),
                         ),
                         step=50,
                         format="m² %d",
                         label_visibility="collapsed",
                         key="area",
                     )
+                    if area[0] != area_low:
+                        link["area_min"] = area[0]
+                    if area[1] != area_high:
+                        link["area_max"] = area[1]
                     st.divider()
                     st.markdown("Preço (R$)")
 
+                    price_step = 100000 if st.session_state.business_type == "SALE" else 1000
+                    price_low = math.floor(self.data["price"].min() / price_step) * price_step
+                    # Rounded up, so the dearest listing is inside the range
+                    # (rentals were rounded down, which hid it)
+                    price_high = math.ceil(self.data["price"].max() / price_step) * price_step
                     price = st.slider(
                         "Price",
-                        min_value=(
-                            math.floor(self.data["price"].min() / 100000) * 100000
-                            if st.session_state.business_type == "SALE"
-                            else math.floor(self.data["price"].min() / 1000) * 1000
-                        ),
-                        max_value=(
-                            math.ceil(self.data["price"].max() / 100000) * 100000
-                            if st.session_state.business_type == "SALE"
-                            else math.floor(self.data["price"].max() / 1000) * 1000
-                        ),
-                        value=(
-                            math.ceil(self.data["price"].max() / 100000) * 100000
-                            if st.session_state.business_type == "SALE"
-                            else math.floor(self.data["price"].max() / 1000) * 1000
-                        ),
-                        step=(
-                            100000 if st.session_state.business_type == "SALE" else 1000
-                        ),
+                        min_value=price_low,
+                        max_value=price_high,
+                        value=link_number("preco_max", price_low, price_high, price_high),
+                        step=price_step,
                         format="R$ %d",
                         label_visibility="collapsed",
                         key="price",
                     )
+                    if price != price_high:
+                        link["preco_max"] = price
                 with st.expander(
                     "Filtros inteligentes",
                     expanded=True,
@@ -329,18 +383,20 @@ class App:
 
                     self.create_price_per_area_distribution_histogram()
 
+                    ppa_low = math.floor(self.data["price_per_area"].min() / 100) * 100
+                    ppa_high = math.ceil(self.data["price_per_area"].max() / 100) * 100
                     price_per_area = st.slider(
                         "Price per Area (R$/m²)",
-                        min_value=math.floor(self.data["price_per_area"].min() / 100)
-                        * 100,
-                        max_value=math.ceil(self.data["price_per_area"].max() / 100)
-                        * 100,
+                        min_value=ppa_low,
+                        max_value=ppa_high,
                         step=100 if st.session_state.business_type == "SALE" else 10,
-                        value=math.ceil(self.data["price_per_area"].max() / 100) * 100,
+                        value=link_number("m2_max", ppa_low, ppa_high, ppa_high),
                         format="R$/m² %d",
                         label_visibility="collapsed",
                         key="price_per_area",
                     )
+                    if price_per_area != ppa_high:
+                        link["m2_max"] = price_per_area
 
                     st.divider()
                     st.markdown("Arborização")
@@ -357,27 +413,35 @@ class App:
                             "Bastante Verde",
                         ),
                         format_func=lambda x: green_density_map[x],
+                        default=link_choices(
+                            "verde", green_density_map, GREEN_DENSITY_PARAMS
+                        ),
                         label_visibility="collapsed",
                         key="green_density",
                     )
-                    if not green_density:
-                        green_density = self.data["green_density_grouped"].unique()
+                    link["verde"] = words_for(green_density, GREEN_DENSITY_PARAMS)
 
                     st.divider()
                     st.markdown("Movimentação")
                     movement_intensity = st.multiselect(
                         "Green Density",
                         options=["Muito Calmo", "Calmo", "Movimentado", "Agitado"],
+                        default=link_choices(
+                            "movimento", MOVEMENT_PARAMS.values(), MOVEMENT_PARAMS
+                        ),
                         label_visibility="collapsed",
                         key="n_nearby_bus_lanes_grouped",
                     )
-                    if not movement_intensity:
-                        movement_intensity = self.data[
-                            "n_nearby_bus_lanes_grouped"
-                        ].unique()
+                    link["movimento"] = words_for(movement_intensity, MOVEMENT_PARAMS)
                     st.divider()
                     st.markdown("Reformado")
-                    is_remodeled = st.checkbox("Reformado", key="is_remodeled")
+                    is_remodeled = st.checkbox(
+                        "Reformado",
+                        value=st.query_params.get("reformado") == "sim",
+                        key="is_remodeled",
+                    )
+                    if is_remodeled:
+                        link["reformado"] = "sim"
                     if is_remodeled:
                         is_remodeled_filter = self.data["is_remodeled"] == True
                     else:
@@ -385,26 +449,41 @@ class App:
 
                 submit = st.form_submit_button("Filtrar anúncios", type="primary")
 
+            # Filters apply on every run, so a link's filters show at once
             if submit:
-                self.filtered_data = self.data.loc[
-                    (
-                        (self.data["neighborhood"].isin(neighborhood))
-                        & (self.data["location_type"].isin(location_type))
-                        & (self.data["bedrooms"] >= number_bedrooms)
-                        & (self.data["price_per_area"] <= price_per_area)
-                        & (self.data["price"] <= price)
-                        & (self.data["total_area_m2"] >= area[0])
-                        & (self.data["total_area_m2"] <= area[1])
-                        & (self.data["green_density_grouped"].isin(green_density))
-                        & (self.data["n_nearby_bus_lanes_grouped"].isin(movement_intensity))
-                        & (unit_type_filter)
-                        & (is_remodeled_filter)
-                    )
-                ]
-            else:
-                self.filtered_data = self.data.loc[
-                    self.data["city"] == st.session_state.city
-                ]
+                # Keep the filters in the address, so the view can be shared
+                st.query_params.from_dict({
+                    "cidade": st.query_params.get("cidade", ""),
+                    "negocio": st.query_params.get("negocio", ""),
+                    **{
+                        name: [str(v) for v in value] if isinstance(value, list) else str(value)
+                        for name, value in link.items()
+                        if value not in ([], None, "")
+                    },
+                })
+            # Only the filters that are set apply: an unset one keeps every
+            # listing, those with a blank value included
+            data = self.data
+            keep = pd.Series(True, index=data.index)
+            if neighborhood:
+                keep &= data["neighborhood"].isin(neighborhood)
+            if location_type:
+                keep &= data["location_type"].isin(location_type)
+            if number_bedrooms != bedroom_options[0]:
+                keep &= data["bedrooms"] >= number_bedrooms
+            if price_per_area != ppa_high:
+                keep &= data["price_per_area"] <= price_per_area
+            if price != price_high:
+                keep &= data["price"] <= price
+            if area != (area_low, area_high):
+                keep &= data["total_area_m2"].between(area[0], area[1])
+            if green_density:
+                keep &= data["green_density_grouped"].isin(green_density)
+            if movement_intensity:
+                keep &= data["n_nearby_bus_lanes_grouped"].isin(movement_intensity)
+            keep &= unit_type_filter
+            keep &= is_remodeled_filter
+            self.filtered_data = data.loc[keep]
             n_listings = len(self.filtered_data)
             st.caption(f"{n_listings:,} anúncio{'s' if n_listings != 1 else ''}".replace(",", "."))
 
