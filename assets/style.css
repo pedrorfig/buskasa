@@ -32,3 +32,7 @@ div[class="js-plotly-plot"] {
 div[data-testid="stForm"] {
     padding-top: 5px;
 }
+/* Listing cards beside the map: keep them off the window's edge */
+.st-key-listing_cards {
+    padding-right: 0.75rem;
+}

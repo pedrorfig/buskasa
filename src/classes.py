@@ -74,6 +74,18 @@ VOLATILE_LISTING_COLUMNS = (
     "recent_account",
 )
 
+# Listing columns left out of the hash but filled in on rows that lack them,
+# so adding one does not rewrite every listing: the photo for the app's cards
+BACKFILLED_LISTING_COLUMNS = ("photo_url",)
+
+# ZAP sends photo URLs as templates; this fills them in at card size
+PHOTO_TEMPLATE_VALUES = {
+    "{action}": "fit-in",
+    "{width}": "360",
+    "{height}": "240",
+    "{description}": "foto",
+}
+
 
 
 
@@ -641,12 +653,14 @@ class ZapNeighborhood:
         records = dataframe_to_records(self.listings_to_add)
         hashed_columns = [
             column for column in self.listings_to_add.columns
-            if column not in ("listing_id", *VOLATILE_LISTING_COLUMNS)
+            if column not in ("listing_id", *VOLATILE_LISTING_COLUMNS,
+                              *BACKFILLED_LISTING_COLUMNS)
         ]
         for record in records:
             record["content_hash"] = content_hash(record, hashed_columns)
+        backfilled = [c for c in BACKFILLED_LISTING_COLUMNS if c in self.listings_to_add.columns]
         with self._db_manager.get_transaction() as conn:
-            written = upsert_listings(conn, records, hashed_columns)
+            written = upsert_listings(conn, records, hashed_columns, backfilled)
         self.n_saved, self.n_written = len(records), written
         logger.info(
             f"Saved {len(records)} listings to the DB: {written} new or changed, "
@@ -950,6 +964,7 @@ class ZapItem:
         # Getting reference data
         self.url = self.create_listing_url()
         self.link = self.create_html_link()
+        self.photo_url = self.get_photo_url()
         # Advertizer info
         self.advertizer = self.get_advitizer_name()
         self.primary_phone = self.get_primary_phone()
@@ -1165,6 +1180,18 @@ class ZapItem:
 
         """
         return f'<a href="{self.url}">{transform.wrap_string_with_fill(self.description, 50)}</a>'
+
+    def get_photo_url(self):
+        """
+        URL of the listing's first photo at card size, or None without one
+        """
+        for media in self._listing_data.get("medias") or []:
+            url = media.get("url")
+            if media.get("type") == "IMAGE" and url:
+                for placeholder, value in PHOTO_TEMPLATE_VALUES.items():
+                    url = url.replace(placeholder, value)
+                return url
+        return None
 
     def create_listing_url(self):
         """

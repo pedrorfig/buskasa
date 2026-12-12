@@ -151,3 +151,22 @@ def test_ads_counting_bathrooms_differently_are_duplicates(zap_page):
     ])
     zap_page.zap_search.remove_duplicated_listings()
     assert sorted(zap_page.zap_search.listings_to_add["listing_id"]) == ["b", "c"]
+
+
+def test_photo_url_is_the_first_image_at_card_size(listing, zap_page):
+    template = ("https://resizedimgs.zapimoveis.com.br/img/vr-listing/abc/{description}.jpg"
+                "?action={action}&dimension={width}x{height}")
+    listing["medias"] = [
+        {"id": "v", "url": "https://example.com/tour", "type": "VIDEO"},
+        {"id": "1", "url": template, "type": "IMAGE"},
+        {"id": "2", "url": "https://example.com/second.jpg", "type": "IMAGE"},
+    ]
+    assert ZapItem(listing, zap_page).photo_url == (
+        "https://resizedimgs.zapimoveis.com.br/img/vr-listing/abc/foto.jpg"
+        "?action=fit-in&dimension=360x240"
+    )
+
+
+def test_listing_without_photos_has_no_photo_url(listing, zap_page):
+    listing["medias"] = []
+    assert ZapItem(listing, zap_page).photo_url is None
