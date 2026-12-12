@@ -34,6 +34,9 @@ jobs:
   etl:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    outputs:
+      # Whether any search failed or was blocked, for the retry job
+      failed: ${{ steps.scrape.outcome == 'failure' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
@@ -54,7 +57,11 @@ jobs:
 
       # Runs every search in config/searches.yaml in one process. A failing
       # search does not stop the others, but makes this step fail at the end.
+      # It does not fail the job: the retry job then decides the run's result,
+      # so a run whose retry succeeds shows as successful.
       - name: Scrape listings and update the database
+        id: scrape
+        continue-on-error: true
         env:
           ONLY: ${{ inputs.only }}
           NEIGHBORHOODS: ${{ inputs.neighborhoods }}
@@ -69,7 +76,7 @@ jobs:
           python etl.py "${args[@]}" --failed-searches-file failed_searches.txt
 
       - name: Keep the list of failed searches for the retry
-        if: failure()
+        if: steps.scrape.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: failed-searches
@@ -82,7 +89,7 @@ jobs:
   # that failed, once.
   retry:
     needs: etl
-    if: failure() && needs.etl.result == 'failure'
+    if: needs.etl.outputs.failed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:

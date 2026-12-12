@@ -1,6 +1,6 @@
 # Buskasa: plan for a more professional, reliable app (at the same running cost)
 
-## Progress (as of 2026-12-11)
+## Progress (as of 2026-12-12)
 
 ### Done and merged
 - **PR #1, Phase 0: ETL running again.**
@@ -29,24 +29,37 @@
   - `address_points` per city in `config/searches.yaml`; Rio has its own.
   - `street_number_is_estimated` flag; estimated numbers left out of the duplicate key.
 - **PR #9: map-cell bug.** Bus-lane and greenery figures were looked up from the noised coordinates, so about 1 in 5 listings changed cell, and was rewritten, on every run. They now use the real point.
+- **PR #10: duplicate tie-break, plus this plan as `docs/plan.md`.** Twins at the same price no longer swap places between runs; the lowest listing id wins.
 
 ### Runs so far
 - **First full run** (48670741504): 1h15, 51k saved (all new or changed, as expected on a first run), 38k deactivated.
 - **RJ sale with the split and the throttle** (48691331399): 18.5 min, no 429, no truncation. RJ sale active listings went from 7,015 to 15,749. The earlier rerun already logged about 75% of listings as unchanged.
+- **Botafogo reruns** (from `etl_runs`): 617 rows written before #9, then 620 and 204 after it. Most of the 204 were twins swapping, fixed in #10.
+- **Full run after #10** (48839843546, Dec 11):
+  - The first job was blocked by Cloudflare on its first request. The retry job ran all 6 searches in 1h52: no 429, nothing cut off by the cap, 71 parse failures (all our own area/parking checks).
+  - SP: 67k saved, **all** written. Expected once: SP hadn't run since the hash changed (precision, #9 cells, #10 twins).
+  - RJ apartment sale: 7,087 of 14,776 written (48%), the cells and twins settling. RJ rental: all written, also its first run since the hash change.
+  - **The run shows as failed although the retry succeeded**, because the first job's failure marks the whole run.
+  - Database: `fact_listings` 249 MB, 207k rows (about 80k active), 34k dead rows, autovacuum ran at the end.
+  - Flats and penthouses are still searched for (`get_unit_type_v3`), but ZAP now labels them all `APARTMENT`. The old `FLAT`/`PENTHOUSE` rows are all inactive, so nothing is lost.
 
 ### Known quirks, not fixed
 - Some listings are offered for both rent and sale under one `listing_id`, so whichever search runs last owns the row (43 moved from RJ rental to RJ sale).
 - About 25 listings a run fail our own sanity checks: more than 10 parking spaces, or over 1000 m².
 
 ## Next
-1. **Monday's scheduled full run** (or a manual one) is the IO-savings check. Read its log and check through the connector:
-   - "unchanged" should dominate;
-   - the groupings should update few rows;
-   - `n_dead_tup` and table size;
-   - active counts per city;
-   - the Supabase Disk IO graph.
-   - The run is longer now (more pages from the split, plus 0.6s spacing); check it stays well under the 180-minute timeout.
-2. **Botafogo twice after PR #9** (running now): the second run should write only a handful of rows (`etl_runs.written`).
+1. **Show a run as successful when the retry succeeds** (small PR, `.github/workflows/daily_etl.yml` only):
+   - Give the scrape step in the `etl` job `id: scrape` and `continue-on-error: true`, so a blocked or failed search no longer fails that job.
+   - The `etl` job exports `failed: ${{ steps.scrape.outcome == 'failure' }}`. The failed-searches artifact uploads on `if: steps.scrape.outcome == 'failure'`.
+   - The `retry` job runs on `if: needs.etl.outputs.failed == 'true'`; its own failure still fails the run, and GitHub still emails then.
+   - Setup failures in the first job (checkout, Python, pip) still fail the run, because only the scrape step continues on error.
+   - In the same PR, refresh `docs/plan.md` from this plan.
+   - Check: `actionlint` if available, plus a YAML parse. Then the user runs one neighbourhood (e.g. Botafogo) to see a green run. A block only shows on a real run, so the next one that hits a block will show the retry path.
+   - **Duplicates that count bathrooms differently** (asked by the user, same PR): two agencies' ads of one Vila Mariana house (same street, number, 240 m², 3 bedrooms) said 1 and 3 bathrooms, so both passed. Bathrooms leave the duplicate key. Among active listings this merges about 4,600 more ads (1,500 of them shown), with a median price gap of 7% between the twins.
+2. **Next full run** (Monday's schedule or by hand): the first true steady-state check, now that every search has run once after #9 and #10.
+   - In `etl_runs`, `written` should be a small share of `saved`. If it isn't, find which columns change: keep a one-off copy of one neighbourhood's hashed columns, rerun it, compare column by column, then drop the copy (ask first, as it writes to production).
+   - `n_dead_tup` and size of `fact_listings`, plus the Supabase Disk IO graph (the user checks it in the dashboard).
+   - Run time stays well under 180 min; yesterday the retry took 1h52 for everything.
 3. **Then:**
    - Phase 2b: VivaReal first, with the same glue-api and `portal=VIVAREAL`, plus cross-source dedupe;
    - Phase 3: app quick wins, including the `business_type` colour bug in `create_listings_map`;
