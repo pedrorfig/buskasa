@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
+from src import reports
 from src.database import db_manager
 from src.unit_types import UNIT_TYPE_FAMILIES
 
@@ -65,6 +66,8 @@ def words_for(options, names):
 # Listing cards beside the map: how many, and the height of their scroll box
 MAX_CARDS = 30
 CARDS_HEIGHT = 820
+# Reports one visitor can send in a session
+MAX_REPORTS_PER_SESSION = 5
 
 
 # Expire the cache so the app picks up each ETL run. Without a TTL it kept
@@ -105,6 +108,11 @@ def get_listings(business_type, city):
             AND l.is_active
             AND l.business_type = %(business_type)s
             AND l.city = %(city)s
+            -- Listings a report showed to be fraud or wrong stay hidden
+            AND NOT EXISTS (
+                SELECT 1 FROM listing_reports r
+                WHERE r.listing_id = l.listing_id AND r.status = 'confirmed'
+            )
             AND l.unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
             """,
             con=conn,
@@ -695,6 +703,86 @@ class App:
             st.caption(" · ".join(details))
             if isinstance(listing["url"], str):
                 st.link_button("Ver anúncio", listing["url"], use_container_width=True)
+            with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
+                self.create_report_form(listing)
+
+    def create_report_form(self, listing):
+        """Report a listing as fraud or wrong; the first report emails the owner."""
+        listing_id = listing.name
+        reported = st.session_state.setdefault("reported_listings", set())
+        if listing_id in reported:
+            st.success("Obrigado! Vamos verificar este anúncio.")
+            return
+        if len(reported) >= MAX_REPORTS_PER_SESSION:
+            st.info("Você já reportou vários anúncios. Obrigado pela ajuda!")
+            return
+        slot = st.empty()
+        with slot.form(f"report_{listing_id}", border=False):
+            reason = st.radio(
+                "O que há de errado?",
+                list(reports.REASONS),
+                format_func=reports.REASONS.get,
+            )
+            comment = st.text_area(
+                "Detalhes (opcional)", max_chars=reports.MAX_COMMENT_LENGTH
+            )
+            if not st.form_submit_button("Enviar", use_container_width=True):
+                return
+        slot.empty()
+        with db_manager.get_transaction() as conn:
+            token, first = reports.create_report(conn, listing_id, reason, comment)
+        if first:
+            details = dict(listing, listing_id=listing_id)
+            if reports.send_email(*reports.report_email(details, reason, comment, token)):
+                with db_manager.get_transaction() as conn:
+                    reports.mark_emailed(conn, token)
+        reported.add(listing_id)
+        st.success("Obrigado! Vamos verificar este anúncio.")
+
+    def create_review_page(self, token):
+        """
+        The page an emailed review link opens: the report, the listing, and
+        buttons to confirm it (hiding the listing) or reject it.
+        """
+        st.title("Revisar anúncio reportado")
+        with db_manager.get_connection() as conn:
+            report = reports.get_report(conn, token)
+        if report is None:
+            st.error("Link de revisão inválido.")
+            return
+        st.markdown(f"**Motivo:** {reports.REASONS[report['reason']]}")
+        if report["comment"]:
+            st.markdown("**Comentário:**")
+            st.text(report["comment"])
+        st.caption(
+            f"Anúncio {report['listing_id']} · {report['neighborhood'] or '?'} · "
+            f"{report['n_reports']} report(s) no total"
+        )
+        if isinstance(report["url"], str):
+            st.link_button("Ver anúncio no ZAP", report["url"])
+        if report["status"] != "pending":
+            outcome = "confirmado" if report["status"] == "confirmed" else "rejeitado"
+            st.info(f"Este report já foi {outcome}.")
+            return
+        confirm_column, reject_column = st.columns(2)
+        decision = None
+        if confirm_column.button("Confirmar e esconder", type="primary", use_container_width=True):
+            decision = True
+        if reject_column.button("Rejeitar", use_container_width=True):
+            decision = False
+        if decision is None:
+            return
+        with db_manager.get_transaction() as conn:
+            reviewed = reports.review_report(conn, token, decision)
+        if reviewed is None:
+            st.info("Este report já foi revisado.")
+            return
+        if decision:
+            # Every visitor's cached listings, so it disappears straight away
+            get_listings.clear()
+            st.success("Confirmado: o anúncio não aparece mais no Buskasa.")
+        else:
+            st.success("Rejeitado: o anúncio continua no Buskasa.")
 
     @st.fragment
     def load_listings_map(self):
