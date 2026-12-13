@@ -49,3 +49,33 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-selected_car
     object-fit: cover;
     border-radius: 0.5rem;
 }
+
+/* Phones, tablets and narrow windows: cards under the map, not beside it */
+@media (max-width: 1000px), (hover: none) and (pointer: coarse) {
+    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) {
+        flex-direction: column;
+    }
+    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) > div[data-testid="stColumn"] {
+        width: 100% !important;
+        flex: 1 1 100% !important;
+    }
+    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) .stPlotlyChart {
+        height: 65vh;
+    }
+    /* The cards scroll with the page instead of in a box of their own */
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-listing_cards) {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+    }
+    /* As many cards per row as fit, at least 260px wide each */
+    .st-key-listing_cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+        padding: 0 0.75rem;
+    }
+    /* "Selecionado no mapa" and the line under that card take a whole row */
+    .st-key-listing_cards > div[data-testid="stElementContainer"] {
+        grid-column: 1 / -1;
+    }
+}
