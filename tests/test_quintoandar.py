@@ -85,6 +85,12 @@ def test_rentals_use_the_monthly_total_like_zap():
     assert item.url.endswith("/alugar")
 
 
+def test_a_home_for_sale_and_for_rent_is_two_listings():
+    sale = QuintoAndarItem(result(7, rent=4000), neighborhood())
+    rental = QuintoAndarItem(result(7, rent=4000), neighborhood("RENTAL"))
+    assert (sale.listing_id, rental.listing_id) == ("qa-7", "qa-7-aluguel")
+
+
 def test_studios_are_apartments_and_houses_homes():
     assert QuintoAndarItem(result(type="StudioOuKitchenette"), neighborhood()).unit_type == "APARTMENT"
     assert QuintoAndarItem(result(type="Casa"), neighborhood(unit_type="HOME")).unit_type == "HOME"
