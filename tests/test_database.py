@@ -228,10 +228,10 @@ def test_outliers_are_removed_on_both_sides(listing, zap_page):
     assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}
 
 
-def test_rentals_priced_far_below_their_neighbours_are_outliers(listing, zap_page):
-    """Skewed rentals put the linear lower fence below zero; these used to top the deals"""
+def test_outliers_are_outside_the_1st_and_99th_percentile(listing, zap_page):
+    """For sales and rentals alike; a listing priced at 0 is always one"""
     neighborhood = zap_page.zap_search
-    prices = [40, 60, 70, 80, 90, 100, 120, 150, 200, 260, 5, 0]
+    prices = [5] + list(range(40, 240, 2)) + [900, 0]
     items = []
     for i, price_per_area in enumerate(prices):
         item = parse(listing, zap_page, f"L{i}")
@@ -240,7 +240,8 @@ def test_rentals_priced_far_below_their_neighbours_are_outliers(listing, zap_pag
     neighborhood.listings_to_add = transform.convert_to_dataframe(items)
     neighborhood.remove_outliers()
     kept = set(neighborhood.listings_to_add["listing_id"])
-    assert kept == {f"L{i}" for i in range(10)}
+    # Besides 5, 900 and 0, the cut always takes the edges: here 40 and 238
+    assert kept == {f"L{i}" for i in range(2, 100)}
 
 
 def test_run_summary_is_recorded():

@@ -1,24 +1,15 @@
 """Outliers by price per m², and the map's colour range."""
 import pandas as pd
+import pytest
 
 from src.app_classes import colour_range
 from src.classes import price_per_area_fences
 
 
-def test_fences_catch_listings_far_too_cheap_for_their_neighbours():
-    # Rentals: skewed, so 1.5 IQR below the first quartile on a linear scale
-    # is below zero and would keep a flat at R$ 5/m²
-    rentals = pd.Series([40, 60, 70, 80, 90, 100, 120, 150, 200, 260, 5])
-    linear_low = rentals.quantile(0.25) - 1.5 * (rentals.quantile(0.75) - rentals.quantile(0.25))
-    low, high = price_per_area_fences(rentals)
-    assert linear_low < 0 < low
-    assert low > 5 and low < 40 and high > 260
-
-
-def test_fences_ignore_listings_without_a_price():
-    sales = pd.Series([9000, 10000, 11000, 12000, 13000, 0, 0])
-    low, high = price_per_area_fences(sales)
-    assert 0 < low < 9000 and high > 13000
+def test_fences_are_the_1st_and_99th_percentile_of_priced_listings():
+    prices = pd.Series(list(range(1, 101)) + [0, 0])
+    low, high = price_per_area_fences(prices)
+    assert (low, high) == (pytest.approx(1.99), pytest.approx(99.01))
 
 
 def test_colour_range_leaves_out_the_extremes():

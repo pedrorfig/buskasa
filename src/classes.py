@@ -56,9 +56,9 @@ RATE_LIMIT_WAIT_SECONDS = 60
 # every search used before, in São Paulo.
 DEFAULT_ADDRESS_POINT = (-23.563579, -46.691607)
 
-# How far beyond the quartiles (in interquartile ranges, on a log scale) a
-# price per m² is an outlier
-OUTLIER_IQR_MULTIPLIER = 1.5
+# A listing whose price per m² is below the first or above the last of these
+# quantiles of its neighbourhood's is an outlier
+OUTLIER_PERCENTILES = (0.01, 0.99)
 
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
@@ -925,19 +925,16 @@ class ZapPage:
 
 def price_per_area_fences(prices_per_area):
     """
-    The lowest and highest price per m² that are not outliers: 1.5 times the
-    interquartile range beyond the quartiles, on a log scale. Prices are
-    skewed, so on a linear scale the lower fence often falls below zero and
-    lets through listings priced at a fraction of their neighbours', which
-    then top the best deals. Works the same for sales and rentals.
+    The lowest and highest price per m² that are not outliers: the
+    OUTLIER_PERCENTILES of comparable listings with a price. Works the same
+    for sales and rentals; a listing without a price is always an outlier.
 
     Args:
         prices_per_area (pd.Series): Price per m² of comparable listings
     """
-    logs = np.log(prices_per_area[prices_per_area > 0].astype(float))
-    q_low, q_high = logs.quantile(0.25), logs.quantile(0.75)
-    spread = (q_high - q_low) * OUTLIER_IQR_MULTIPLIER
-    return float(np.exp(q_low - spread)), float(np.exp(q_high + spread))
+    priced = prices_per_area[prices_per_area > 0].astype(float)
+    low, high = priced.quantile(list(OUTLIER_PERCENTILES))
+    return float(low), float(high)
 
 
 # ZIP code lookups (BrasilAberto) only estimate missing street numbers, which
