@@ -1,2 +1,4 @@
 -r requirements-etl.txt
+# tests/test_reports.py imports the app's code (Streamlit, Plotly)
+-r requirements-app.txt
 pytest==8.4.2
