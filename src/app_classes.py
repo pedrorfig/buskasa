@@ -1,3 +1,4 @@
+import html
 import logging
 import math
 import os
@@ -669,7 +670,13 @@ class App:
         is_sale = st.session_state.business_type == "SALE"
         with st.container(border=True, key="selected_card" if highlighted else None):
             if isinstance(listing["photo_url"], str):
-                st.image(listing["photo_url"], use_container_width=True)
+                # ZAP refuses photos asked for from other sites, so the
+                # browser must not say which page the picture is for
+                st.markdown(
+                    f'<img class="listing-photo" src="{html.escape(listing["photo_url"])}"'
+                    ' referrerpolicy="no-referrer" loading="lazy" alt="">',
+                    unsafe_allow_html=True,
+                )
             price = format_brl(listing["price"])
             st.markdown(f"#### {price}{'' if is_sale else ' /mês'}")
             below = listing["below_median_pct"]
