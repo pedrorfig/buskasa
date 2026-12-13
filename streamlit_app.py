@@ -8,6 +8,13 @@ app_formater = AppFormater()
 app_formater.format_page()
 # Initialize app visualization
 app = App()
+
+# An emailed review link of a reported listing opens its own page
+review_token = st.query_params.get("revisar")
+if review_token:
+    app.create_review_page(review_token)
+    st.stop()
+
 app.create_login_modal()
 
 if (st.session_state.business_type is not None) and (st.session_state.city is not None):

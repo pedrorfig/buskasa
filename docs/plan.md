@@ -77,7 +77,9 @@
      Merged as PR #13; full run 49028632473 started to fill in the photos.
    - **All filters in the link** (on the branch): bairro, local, imovel, quartos, area_min/area_max, preco_max, m2_max, verde, movimento, reformado. A link opens with them applied; "Filtrar anúncios" writes them to the address. Only set filters apply, so listings with blank fields are no longer at risk of being hidden. Rentals' price slider now rounds up, so the dearest listing is no longer cut off.
      Merged as PR #14.
-   - **Click a listing on the map to see its card** (on the branch): the clicked listing's card shows first, under "Selecionado no mapa", with a blue border; the other markers fade until the map is double-clicked.
+   - **Click a listing on the map to see its card** (on the branch): the clicked listing's card shows first, under "Selecionado no mapa", with a blue border; the other markers fade until the map is double-clicked. Merged as PR #15.
+   - **Photos:** loaded with `referrerpolicy="no-referrer"`, since ZAP's image server refuses requests from other sites (PR #16); cropped to a 3:2 frame, with the cards under the map on touch screens and windows under 1000px (PR #17).
+   - **Listing reports** (on the branch): a "Reportar problema" button on each card (fraud, wrong information, already sold or rented, other, plus a comment). Reports go to `listing_reports` (migration `20261213_listing_reports.sql`). The first pending report on a listing emails the owner through Resend, with a one-time review link (`?revisar=<code>`, stored only as a sha256). Confirming hides the listing from the app for good and clears the app's cache; the ETL never touches the table. At most 5 reports per visitor session. Secrets: `RESEND_API_KEY`, `REPORTS_EMAIL_TO` (and optionally `APP_URL`, `REPORTS_EMAIL_FROM`).
    - Next: Phases 4–6 (login with seen/hidden and alerts, light and negotiation filters, natural-language filter);
    - Phases 4–6.
 
