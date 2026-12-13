@@ -141,7 +141,7 @@ def report_email(listing, reason, comment, token, app_url=None):
     )
     link = listing.get("url")
     ad = (
-        f'<p><a href="{html.escape(link)}">Ver o anúncio no ZAP</a></p>'
+        f'<p><a href="{html.escape(link)}">Ver o anúncio</a></p>'
         if isinstance(link, str) else ""
     )
     body = (

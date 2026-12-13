@@ -19,6 +19,7 @@ load_dotenv()
 
 from src import extract, transform  # noqa: E402
 from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood  # noqa: E402
+from src.quintoandar import QuintoAndarItem, QuintoAndarNeighborhood  # noqa: E402
 from src.database import db_manager  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
@@ -159,6 +160,96 @@ def same_name(a, b):
     return normalise(a) == normalise(b)
 
 
+def search_limits(search, defaults):
+    """Minimum area and price range of a search; rentals divide prices by 100"""
+    min_area = search.get("min_area", defaults["min_area"])
+    min_price = search.get("min_price", defaults["min_price"])
+    max_price = search.get("max_price", defaults["max_price"])
+    if search["business_type"] == "RENTAL":
+        max_price = int(max_price / 100)
+        min_price = int(min_price / 100)
+    return min_area, min_price, max_price
+
+
+def scrape_quintoandar_neighborhood(search, neighborhood, min_area, min_price,
+                                    max_price, stats):
+    """
+    Fetch one neighbourhood from QuintoAndar, clean the listings, link those
+    also on ZAP to their twin, and save them. Runs after the ZAP search, so the
+    twins are current.
+    """
+    quintoandar = QuintoAndarNeighborhood(
+        search["state"], search["city"], neighborhood, search["unit_type"],
+        search["business_type"], max_price, min_price, min_area,
+    )
+    quintoandar.get_image_analysis()
+    quintoandar.get_traffic_analysis()
+    results = quintoandar.results_to_parse()
+    items, n_failed = [], 0
+    for result in results:
+        try:
+            items.append(QuintoAndarItem(result, quintoandar))
+        except Exception:
+            n_failed += 1
+            if n_failed == 1:
+                logger.exception("\tCould not parse a QuintoAndar listing")
+                logger.error(f"\tListing structure: {json.dumps(describe_shape(result))}")
+            else:
+                logger.error(f"\tCould not parse a QuintoAndar listing: {sys.exc_info()[1]!r}")
+    if items:
+        quintoandar.listings_to_add = (
+            transform.convert_to_dataframe(items).drop_duplicates(subset="listing_id")
+        )
+    quintoandar.remove_fraudsters()
+    quintoandar.remove_outliers()
+    quintoandar.remove_duplicated_listings()
+    quintoandar.remove_stale_listings()
+    quintoandar.calculate_price_per_area_first_quartile()
+    quintoandar.mark_cross_source_duplicates()
+    quintoandar.save_image_analysis_to_db()
+    quintoandar.save_traffic_analysis_to_db()
+    quintoandar.save_listings_to_db()
+    stats.neighborhoods += 1
+    stats.truncated += quintoandar.search_was_truncated
+    stats.scraped += len(results)
+    stats.parse_failed += n_failed
+    stats.saved += quintoandar.n_saved
+    stats.written += quintoandar.n_written
+    stats.deactivated += quintoandar.n_deactivated
+    return len(results) - n_failed
+
+
+def quintoandar_neighborhoods(search, enabled, only_neighborhoods=None):
+    """The search's neighbourhoods also searched on QuintoAndar"""
+    neighborhoods = [
+        n.strip() for n in search.get("neighborhoods") or []
+        if any(same_name(n, wanted) for wanted in enabled)
+    ]
+    if only_neighborhoods:
+        neighborhoods = [
+            n for n in neighborhoods
+            if any(same_name(n, wanted) for wanted in only_neighborhoods)
+        ]
+    return neighborhoods
+
+
+def run_quintoandar(search, defaults, neighborhoods, stats):
+    """
+    Run one search of the config on QuintoAndar, over the given neighbourhoods.
+
+    Returns:
+        int: Number of listings parsed, before any cleaning
+    """
+    min_area, min_price, max_price = search_limits(search, defaults)
+    n_parsed = 0
+    for neighborhood in neighborhoods:
+        logger.info(f"Getting QuintoAndar listings from neighborhood {neighborhood}")
+        n_parsed += scrape_quintoandar_neighborhood(
+            search, neighborhood, min_area, min_price, max_price, stats
+        )
+    return n_parsed
+
+
 def run_search(search, defaults, session_number, only_neighborhoods=None, stats=None):
     """
     Run one search from the config over all of its neighbourhoods, or only
@@ -167,12 +258,7 @@ def run_search(search, defaults, session_number, only_neighborhoods=None, stats=
     Returns:
         int: Number of listings parsed, before any cleaning
     """
-    min_area = search.get("min_area", defaults["min_area"])
-    min_price = search.get("min_price", defaults["min_price"])
-    max_price = search.get("max_price", defaults["max_price"])
-    if search["business_type"] == "RENTAL":
-        max_price = int(max_price / 100)
-        min_price = int(min_price / 100)
+    min_area, min_price, max_price = search_limits(search, defaults)
 
     neighborhoods = search.get("neighborhoods")
     if not neighborhoods:
@@ -214,6 +300,13 @@ def load_searches(config_path, only=None):
             raise ValueError(f"Unknown search ids: {', '.join(sorted(unknown))}")
         searches = [s for s in searches if s["id"] in only]
     return config.get("defaults", {}), searches
+
+
+def load_quintoandar_neighborhoods(config_path):
+    """Neighbourhoods also searched on QuintoAndar (`quintoandar:` in the config)"""
+    with open(config_path, encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+    return list((config.get("quintoandar") or {}).get("neighborhoods") or [])
 
 
 def searches_with_neighborhoods(searches, wanted):
@@ -301,6 +394,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     defaults, searches = load_searches(args.config, args.only)
+    quintoandar_enabled = load_quintoandar_neighborhoods(args.config)
     if args.neighborhood:
         searches = searches_with_neighborhoods(searches, args.neighborhood)
     # Random session number, shared by every search in this run
@@ -338,15 +432,33 @@ def main(argv=None):
             logger.exception(f"Search {search['id']} failed")
             results[search["id"]] = "failed"
             summarise(search["id"], "failed", stats, started_at)
-            continue
-        if n_parsed == 0:
-            logger.error(f"Search {search['id']} returned no listings that could be parsed")
-            results[search["id"]] = "no listings"
-            summarise(search["id"], "no listings", stats, started_at)
-            continue
-        results[search["id"]] = f"{n_parsed} listings"
-        summarise(search["id"], "ok", stats, started_at)
-        succeeded_cities.add(search["city"])
+        else:
+            if n_parsed == 0:
+                logger.error(f"Search {search['id']} returned no listings that could be parsed")
+                results[search["id"]] = "no listings"
+                summarise(search["id"], "no listings", stats, started_at)
+            else:
+                results[search["id"]] = f"{n_parsed} listings"
+                summarise(search["id"], "ok", stats, started_at)
+                succeeded_cities.add(search["city"])
+
+        # The second source, after ZAP so its twins there are current. Its
+        # failures are recorded in etl_runs but do not fail the run: ZAP's
+        # data is complete without it
+        neighborhoods = quintoandar_neighborhoods(search, quintoandar_enabled, args.neighborhood)
+        if neighborhoods:
+            source_id = f"{search['id']}-quintoandar"
+            started_at = datetime.now(timezone.utc)
+            stats = SearchStats()
+            try:
+                n_parsed = run_quintoandar(search, defaults, neighborhoods, stats)
+            except Exception:
+                logger.exception(f"Search {source_id} failed")
+                summarise(source_id, "failed", stats, started_at)
+            else:
+                summarise(source_id, "ok" if n_parsed else "no listings", stats, started_at)
+                if n_parsed:
+                    succeeded_cities.add(search["city"])
 
     # Groupings are relative to the whole city, so they run once per city
     # after all of its searches, instead of once per search

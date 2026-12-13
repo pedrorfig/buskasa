@@ -14,6 +14,12 @@ address_points:
   São Paulo: [-23.563579, -46.691607]
   Rio de Janeiro: [-22.906847, -43.172896]
 
+# Neighbourhoods also searched on QuintoAndar, after ZAP, by every search
+# that covers them. Being rolled out one neighbourhood at a time.
+quintoandar:
+  neighborhoods:
+    - Pinheiros
+
 neighborhood_lists:
   sao_paulo: &sao_paulo
     - Ipiranga

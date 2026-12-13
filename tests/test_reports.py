@@ -128,7 +128,7 @@ def test_report_email_with_blank_listing_fields():
     _, body = reports.report_email(
         {"listing_id": "1", "price": float("nan"), "neighborhood": float("nan"),
          "url": float("nan")}, "other", None, "abc")
-    assert "ZAP" not in body and "?" in body
+    assert "Ver o anúncio" not in body and "?" in body
 
 
 def test_email_is_skipped_without_settings(monkeypatch):

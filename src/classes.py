@@ -126,6 +126,10 @@ class ZapNeighborhood:
     Object containing attributes for a search query on a complete neighborhood
     """
 
+    # The portal the listings come from (fact_listings.source). Each source
+    # only deactivates its own listings.
+    SOURCE = "zap"
+
     def __init__(
         self,
         state: str,
@@ -553,10 +557,12 @@ class ZapNeighborhood:
                         and business_type ilike :business_type
                         and city ilike :city
                         and unit_type = ANY(:unit_types)
+                        and source = :source
                         and listing_id <> ALL(:listings_to_keep)
                     """
                 ),
                 {
+                    "source": self.SOURCE,
                     "neighborhood": self.neighborhood,
                     "business_type": self.business_type,
                     "city": self.city,
