@@ -163,7 +163,7 @@ def test_photo_url_is_the_first_image_at_card_size(listing, zap_page):
     ]
     assert ZapItem(listing, zap_page).photo_url == (
         "https://resizedimgs.zapimoveis.com.br/img/vr-listing/abc/foto.jpg"
-        "?action=fit-in&dimension=360x240"
+        "?action=crop&dimension=360x240"
     )
 
 

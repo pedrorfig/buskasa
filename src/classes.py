@@ -80,7 +80,7 @@ BACKFILLED_LISTING_COLUMNS = ("photo_url",)
 
 # ZAP sends photo URLs as templates; this fills them in at card size
 PHOTO_TEMPLATE_VALUES = {
-    "{action}": "fit-in",
+    "{action}": "crop",
     "{width}": "360",
     "{height}": "240",
     "{description}": "foto",
