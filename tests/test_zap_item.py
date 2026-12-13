@@ -1,10 +1,11 @@
 """Parsing of ZAP listings, against a fake listing in the API's current format."""
 import datetime
+from unittest import mock
 
 import pandas as pd
 import pytest
 
-from src.classes import ZapItem
+from src.classes import ZapItem, ZipLookupUnavailable
 
 def test_parses_current_format(listing, zap_page):
     item = ZapItem(listing, zap_page)
@@ -170,3 +171,14 @@ def test_photo_url_is_the_first_image_at_card_size(listing, zap_page):
 def test_listing_without_photos_has_no_photo_url(listing, zap_page):
     listing["medias"] = []
     assert ZapItem(listing, zap_page).photo_url is None
+
+
+def test_street_number_without_the_zip_lookup(listing, zap_page):
+    """When BrasilAberto cannot be reached, the number is a placeholder and the ZIP is not saved"""
+    listing["link"]["data"]["streetNumber"] = ""
+    zap_page.zap_search.existing_zip_codes = pd.DataFrame(columns=["complement"])
+    with mock.patch("src.classes.street_complement",
+                    side_effect=ZipLookupUnavailable("HTTP 403")):
+        item = ZapItem(listing, zap_page)
+    assert item.street_number == 13 and item.street_number_is_estimated
+    assert zap_page.zip_code_to_add == {}
