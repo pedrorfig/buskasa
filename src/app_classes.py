@@ -157,7 +157,7 @@ def get_listings(business_type, city):
 # The map's colours run from blue to red over this range of the city's price
 # per m²; the few listings beyond it take the end colours, so they do not
 # squeeze everyone else into the middle of the scale
-COLOUR_PERCENTILES = (5, 95)
+COLOUR_PERCENTILES = (1, 99)
 
 
 def colour_range(prices_per_area):
