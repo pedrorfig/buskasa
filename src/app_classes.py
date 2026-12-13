@@ -95,23 +95,27 @@ def get_listings(business_type, city):
                 -- A home on two portals counts once
                 AND duplicate_of IS NULL
                 GROUP BY 1, 2
+            ),
+            -- The same home on QuintoAndar, for a second link on the card.
+            -- Read once from the few rows with a twin (a partial index), not
+            -- looked up per listing
+            twins AS (
+                SELECT DISTINCT ON (duplicate_of) duplicate_of, url AS twin_url
+                FROM fact_listings
+                WHERE duplicate_of IS NOT NULL AND is_active
+                ORDER BY duplicate_of, price
             )
             SELECT
                 l.listing_id, l.city, l.neighborhood, l.location_type, l.unit_type,
                 l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
                 l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
                 l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
-                m.neighborhood_median_price_per_area,
-                -- The same home on QuintoAndar, for a second link on the card
-                (
-                    SELECT t.url FROM fact_listings t
-                    WHERE t.duplicate_of = l.listing_id AND t.is_active
-                    ORDER BY t.price LIMIT 1
-                ) AS twin_url
+                m.neighborhood_median_price_per_area, tw.twin_url
             FROM fact_listings l
             LEFT JOIN medians m
                 ON m.neighborhood = l.neighborhood
                 AND m.is_home = (l.unit_type = ANY(%(homes)s))
+            LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
             WHERE l.price_per_area_in_first_quartile = True
             AND l.is_active
             AND l.business_type = %(business_type)s
