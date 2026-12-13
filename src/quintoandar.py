@@ -7,10 +7,10 @@ we already hold there, and only results QuintoAndar itself places in that
 neighbourhood are kept. Listings then go through the same cleaning, greenery
 and bus-lane lookups, quartile flag and upsert as ZAP's.
 
-About half of QuintoAndar's listings are also on ZAP. A QuintoAndar listing
-whose ZAP twin is found (same bedrooms, area and price within 5%, within
-300 m) records it in `duplicate_of`; the app then shows only the ZAP one,
-with a link to QuintoAndar.
+Many QuintoAndar listings are also on ZAP. A QuintoAndar listing whose ZAP
+twin is found (same bedrooms, area within 2%, price within 3%, within 150 m,
+each ZAP listing claimed at most once) records it in `duplicate_of`; the app
+then shows only the ZAP one, with a link to QuintoAndar.
 """
 import logging
 import math
@@ -69,10 +69,12 @@ TYPE_FAMILIES = {
 }
 STATE_ACRONYMS = {"São Paulo": "SP", "Rio de Janeiro": "RJ"}
 
-# A twin on ZAP: same bedrooms, area and price within these, this close
-TWIN_AREA_TOLERANCE = 0.05
-TWIN_PRICE_TOLERANCE = 0.05
-TWIN_MAX_METRES = 300
+# A twin on ZAP: same bedrooms, area and price within these, this close.
+# Kept strict: a home shown twice is a nuisance, a home hidden is lost. ZAP's
+# map points are often a block off, hence the distance.
+TWIN_AREA_TOLERANCE = 0.02
+TWIN_PRICE_TOLERANCE = 0.03
+TWIN_MAX_METRES = 150
 
 
 class QuintoAndarBlockedError(Exception):
@@ -247,8 +249,7 @@ class QuintoAndarNeighborhood(ZapNeighborhood):
     def mark_cross_source_duplicates(self):
         """
         Record in duplicate_of the active ZAP listing each QuintoAndar listing
-        duplicates, if any: same bedrooms, area and price within 5%, within
-        300 m. Among several, the closest wins, then the lowest id.
+        duplicates, if any (see match_twins)
         """
         listings = self.listings_to_add
         if listings.empty:
@@ -272,28 +273,52 @@ class QuintoAndarNeighborhood(ZapNeighborhood):
                     "business_type": self.business_type, "unit_types": self.unit_types,
                 },
             )
-        twins = []
-        for listing in listings.itertuples():
-            candidates = zap[
-                (zap.bedrooms == listing.bedrooms)
-                & ((zap.total_area_m2 - listing.total_area_m2).abs()
-                   <= TWIN_AREA_TOLERANCE * listing.total_area_m2)
-                & ((zap.price - listing.price).abs() <= TWIN_PRICE_TOLERANCE * listing.price)
-            ]
-            best = None
-            lat, lon = listing.latitude, listing.longitude
-            if not (pd.isna(lat) or pd.isna(lon)):
-                for zap_listing in candidates.itertuples():
-                    distance = metres_between(
-                        lat, lon, float(zap_listing.latitude), float(zap_listing.longitude))
-                    if distance <= TWIN_MAX_METRES:
-                        rank = (distance, zap_listing.listing_id)
-                        if best is None or rank < best:
-                            best = rank
-            twins.append(best[1] if best else None)
+        twins = match_twins(listings, zap)
         self.listings_to_add = listings.assign(duplicate_of=twins)
         self.n_twins = sum(t is not None for t in twins)
         logger.info(f"\t{self.n_twins} of {len(twins)} QuintoAndar listings are also on ZAP")
+
+
+def match_twins(listings, zap):
+    """
+    The ZAP twin of each QuintoAndar listing, or None, in the listings' order.
+
+    A pair needs the same bedrooms, area and price within the tolerances and
+    the two points within TWIN_MAX_METRES. Each ZAP listing is the twin of at
+    most one QuintoAndar listing and the other way round: the closest pairs
+    are taken first, by area gap, then price gap, then distance, then ids.
+
+    Args:
+        listings (pd.DataFrame): QuintoAndar listings
+        zap (pd.DataFrame): Active ZAP listings of the same search
+    """
+    pairs = []
+    for position, listing in enumerate(listings.itertuples()):
+        lat, lon = listing.latitude, listing.longitude
+        if pd.isna(lat) or pd.isna(lon):
+            continue
+        area, price = float(listing.total_area_m2), float(listing.price)
+        candidates = zap[
+            (zap.bedrooms == listing.bedrooms)
+            & ((zap.total_area_m2.astype(float) - area).abs() <= TWIN_AREA_TOLERANCE * area)
+            & ((zap.price.astype(float) - price).abs() <= TWIN_PRICE_TOLERANCE * price)
+        ]
+        for zap_listing in candidates.itertuples():
+            distance = metres_between(
+                lat, lon, float(zap_listing.latitude), float(zap_listing.longitude))
+            if distance <= TWIN_MAX_METRES:
+                pairs.append((
+                    abs(float(zap_listing.total_area_m2) - area) / area,
+                    abs(float(zap_listing.price) - price) / price,
+                    distance, zap_listing.listing_id, listing.listing_id, position,
+                ))
+    twins = [None] * len(listings)
+    claimed = set()
+    for *_, zap_id, _, position in sorted(pairs):
+        if twins[position] is None and zap_id not in claimed:
+            twins[position] = zap_id
+            claimed.add(zap_id)
+    return twins
 
 
 class QuintoAndarItem(ZapItem):
