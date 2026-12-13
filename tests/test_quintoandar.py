@@ -285,3 +285,47 @@ def test_app_shows_one_listing_per_home(db):
     with db.get_transaction() as conn:
         conn.execute(text("UPDATE fact_listings SET is_active = false WHERE listing_id = 'Z1'"))
     assert "qa-1" in shown().index
+
+
+# ---- Twin matching ----------------------------------------------------------
+
+def qa_listings(*rows_):
+    return pd.DataFrame(rows_, columns=["listing_id", "bedrooms", "total_area_m2", "price",
+                                        "latitude", "longitude"])
+
+
+zap_listings = qa_listings
+LAT, LON = -23.5636, -46.6916
+
+
+def test_twins_need_close_area_price_and_place():
+    zap = zap_listings(
+        ("Z-area", 2, 83, 800000, LAT, LON),          # area 3.75% off
+        ("Z-price", 2, 80, 840000, LAT, LON),         # price 5% off
+        ("Z-far", 2, 80, 800000, LAT + 0.0018, LON),  # 200 m north
+        ("Z-beds", 3, 80, 800000, LAT, LON),
+    )
+    assert quintoandar.match_twins(qa_listings(("qa-1", 2, 80, 800000, LAT, LON)), zap) == [None]
+
+    # Just inside every limit: area 1.25%, price 2.5%, about 100 m
+    zap = zap_listings(("Z1", 2, 81, 820000, LAT + 0.0009, LON))
+    assert quintoandar.match_twins(qa_listings(("qa-1", 2, 80, 800000, LAT, LON)), zap) == ["Z1"]
+
+
+def test_each_zap_listing_is_the_twin_of_one_quintoandar_listing():
+    # Two QuintoAndar flats fit one ZAP ad: the one with the same area gets it
+    zap = zap_listings(("Z1", 3, 126, 1350000, LAT, LON))
+    listings = qa_listings(
+        ("qa-1", 3, 125, 1380000, LAT, LON),          # area 0.8%, price 2.2% off
+        ("qa-2", 3, 126, 1390000, LAT + 0.0005, LON),  # same area, price 2.9% off
+    )
+    assert quintoandar.match_twins(listings, zap) == [None, "Z1"]
+
+    # A second ZAP ad that fits the first flat better: each gets its own
+    zap = zap_listings(("Z1", 3, 126, 1350000, LAT, LON), ("Z2", 3, 125, 1370000, LAT, LON))
+    assert quintoandar.match_twins(listings, zap) == ["Z2", "Z1"]
+
+
+def test_listings_without_a_location_have_no_twin():
+    zap = zap_listings(("Z1", 2, 80, 800000, LAT, LON))
+    assert quintoandar.match_twins(qa_listings(("qa-1", 2, 80, 800000, None, None)), zap) == [None]
