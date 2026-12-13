@@ -56,6 +56,10 @@ RATE_LIMIT_WAIT_SECONDS = 60
 # every search used before, in São Paulo.
 DEFAULT_ADDRESS_POINT = (-23.563579, -46.691607)
 
+# How far beyond the quartiles (in interquartile ranges, on a log scale) a
+# price per m² is an outlier
+OUTLIER_IQR_MULTIPLIER = 1.5
+
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
 # and the flags depend on today's date. They are set when the row is first
@@ -456,17 +460,13 @@ class ZapNeighborhood:
             all_listings = pd.concat([listings_on_db, search_listings])
 
         if all_listings.shape[0] >= 4:
-            # Calculate interquartile range
-            q_low = all_listings["price_per_area"].quantile(0.25)
-            q_hi = all_listings["price_per_area"].quantile(0.75)
-            inter_q_range = q_hi - q_low
-            # Calculate outlier thresholds to remove anything above
-            # or below limits assigned
-            threshold_high = q_hi + inter_q_range * 1.5
-            threshold_low = q_low - inter_q_range * 1.5
+            threshold_low, threshold_high = price_per_area_fences(
+                all_listings["price_per_area"]
+            )
             outlier_listings = search_listings[
                 (search_listings["price_per_area"] > threshold_high)
                 | (search_listings["price_per_area"] < threshold_low)
+                | ~(search_listings["price_per_area"] > 0)
             ]["listing_id"]
             # Removing price_per_area outlier listings
             cleaned_listings = search_listings.loc[
@@ -921,6 +921,23 @@ class ZapPage:
         items = self.zap_items_to_add
         page_listings = transform.convert_to_dataframe(items)
         self.zap_page_listings = page_listings
+
+
+def price_per_area_fences(prices_per_area):
+    """
+    The lowest and highest price per m² that are not outliers: 1.5 times the
+    interquartile range beyond the quartiles, on a log scale. Prices are
+    skewed, so on a linear scale the lower fence often falls below zero and
+    lets through listings priced at a fraction of their neighbours', which
+    then top the best deals. Works the same for sales and rentals.
+
+    Args:
+        prices_per_area (pd.Series): Price per m² of comparable listings
+    """
+    logs = np.log(prices_per_area[prices_per_area > 0].astype(float))
+    q_low, q_high = logs.quantile(0.25), logs.quantile(0.75)
+    spread = (q_high - q_low) * OUTLIER_IQR_MULTIPLIER
+    return float(np.exp(q_low - spread)), float(np.exp(q_high + spread))
 
 
 # ZIP code lookups (BrasilAberto) only estimate missing street numbers, which
@@ -1436,9 +1453,16 @@ class ZapItem:
             if business_type in pricing.values() and business_type == "SALE":
                 price = int(pricing.get("price", 0))
             elif business_type in pricing.values() and business_type == "RENTAL":
+                # The monthly total (rent, condo fee and IPTU); some ads send
+                # only its parts
                 price = int(
-                    pricing.get("rentalInfo", {}).get("monthlyRentalTotalPrice", 0)
+                    pricing.get("rentalInfo", {}).get("monthlyRentalTotalPrice") or 0
+                ) or (
+                    int(pricing.get("price") or 0)
+                    + int(pricing.get("monthlyCondoFee") or 0)
+                    + round(int(pricing.get("yearlyIptu") or 0) / 12)
                 )
+        assert price > 0, "Listing has no price"
         return price
 
     def get_listing_title(self):

@@ -182,3 +182,17 @@ def test_street_number_without_the_zip_lookup(listing, zap_page):
         item = ZapItem(listing, zap_page)
     assert item.street_number == 13 and item.street_number_is_estimated
     assert zap_page.zip_code_to_add == {}
+
+
+def test_rental_without_a_monthly_total_adds_up_its_parts(listing, zap_page):
+    del listing["listing"]["pricingInfos"][0]["rentalInfo"]["monthlyRentalTotalPrice"]
+    # Rent 4500, condo fee 900, IPTU 1200 a year
+    assert ZapItem(listing, zap_page).price == 4500 + 900 + 100
+
+
+def test_a_listing_without_a_price_fails_to_parse(listing, zap_page):
+    pricing = listing["listing"]["pricingInfos"][0]
+    pricing["rentalInfo"]["monthlyRentalTotalPrice"] = 0
+    pricing.update(price=0, monthlyCondoFee=0, yearlyIptu=0)
+    with pytest.raises(AssertionError, match="no price"):
+        ZapItem(listing, zap_page)

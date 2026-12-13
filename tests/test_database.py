@@ -228,6 +228,21 @@ def test_outliers_are_removed_on_both_sides(listing, zap_page):
     assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}
 
 
+def test_rentals_priced_far_below_their_neighbours_are_outliers(listing, zap_page):
+    """Skewed rentals put the linear lower fence below zero; these used to top the deals"""
+    neighborhood = zap_page.zap_search
+    prices = [40, 60, 70, 80, 90, 100, 120, 150, 200, 260, 5, 0]
+    items = []
+    for i, price_per_area in enumerate(prices):
+        item = parse(listing, zap_page, f"L{i}")
+        item.price_per_area = price_per_area
+        items.append(item)
+    neighborhood.listings_to_add = transform.convert_to_dataframe(items)
+    neighborhood.remove_outliers()
+    kept = set(neighborhood.listings_to_add["listing_id"])
+    assert kept == {f"L{i}" for i in range(10)}
+
+
 def test_run_summary_is_recorded():
     from datetime import datetime, timezone
 
