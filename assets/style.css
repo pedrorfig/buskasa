@@ -45,5 +45,7 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-selected_car
 
 .listing-photo {
     width: 100%;
+    aspect-ratio: 3 / 2;
+    object-fit: cover;
     border-radius: 0.5rem;
 }

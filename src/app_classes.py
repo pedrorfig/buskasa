@@ -673,7 +673,7 @@ class App:
                 # ZAP refuses photos asked for from other sites, so the
                 # browser must not say which page the picture is for
                 st.markdown(
-                    f'<img class="listing-photo" src="{html.escape(listing["photo_url"])}"'
+                    f'<img class="listing-photo" src="{html.escape(card_photo_url(listing["photo_url"]))}"'
                     ' referrerpolicy="no-referrer" loading="lazy" alt="">',
                     unsafe_allow_html=True,
                 )
@@ -703,6 +703,14 @@ class App:
             self.create_listings_map()
         with cards_column:
             self.create_listing_cards()
+
+
+def card_photo_url(url):
+    """
+    The photo cropped to the card's 3:2 frame. Older rows asked ZAP to fit
+    the photo inside the frame instead, which leaves portrait photos tall.
+    """
+    return url.replace("action=fit-in", "action=crop")
 
 
 def format_brl(value):
