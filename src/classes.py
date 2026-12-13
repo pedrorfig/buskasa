@@ -923,6 +923,76 @@ class ZapPage:
         self.zap_page_listings = page_listings
 
 
+# ZIP code lookups (BrasilAberto) only estimate missing street numbers, which
+# are neither hashed nor used to find duplicates, so they must never hold up
+# a run: a short timeout, few retries, each ZIP asked once per run, and no
+# more asking once the API keeps failing (quota used up, key refused).
+ZIP_LOOKUP_TIMEOUT_SECONDS = 10
+ZIP_LOOKUP_TRIES = 3
+ZIP_LOOKUP_MAX_FAILURES = 3
+_street_complements = {}
+_zip_lookup = {"failures": 0, "disabled": False}
+
+
+class ZipLookupUnavailable(Exception):
+    """The ZIP code could not be looked up"""
+
+
+def street_complement(zip_code):
+    """
+    The range of street numbers a ZIP code covers, e.g. "de 1001 a 1999"
+    ("" if unknown). Raises ZipLookupUnavailable when it cannot be looked up.
+    Args:
+        zip_code (str): Zip code for location
+    """
+    if zip_code in _street_complements:
+        if _street_complements[zip_code] is None:
+            raise ZipLookupUnavailable(f"{zip_code} failed earlier this run")
+        return _street_complements[zip_code]
+    if _zip_lookup["disabled"]:
+        raise ZipLookupUnavailable("ZIP code lookups are off for this run")
+    problem = None
+    for attempt in range(ZIP_LOOKUP_TRIES):
+        if attempt:
+            time.sleep(2 ** attempt)
+        try:
+            response = r.get(
+                f"https://api.brasilaberto.com/v1/zipcode/{zip_code}.json",
+                headers={"Bearer": os.environ["BRASIL_ABERTO_API_KEY_FREE"]},
+                timeout=ZIP_LOOKUP_TIMEOUT_SECONDS,
+            )
+        except r.exceptions.RequestException as error:
+            problem = type(error).__name__
+            continue
+        if response.status_code == 429 or response.status_code >= 500:
+            problem = f"HTTP {response.status_code}"
+            continue
+        if response.status_code == 404:
+            _street_complements[zip_code] = ""
+            return ""
+        if response.ok:
+            try:
+                result = response.json().get("result") or {}
+            except ValueError:
+                problem = "an answer that is not JSON"
+                break
+            complement = result.get("complement") or ""
+            _street_complements[zip_code] = complement
+            _zip_lookup["failures"] = 0
+            return complement
+        # Another 4xx (key refused, quota used up): retrying will not help
+        problem = f"HTTP {response.status_code}"
+        break
+    _street_complements[zip_code] = None
+    _zip_lookup["failures"] += 1
+    if _zip_lookup["failures"] >= ZIP_LOOKUP_MAX_FAILURES:
+        _zip_lookup["disabled"] = True
+        logger.warning(f"ZIP code lookups failed {ZIP_LOOKUP_MAX_FAILURES} times in a row "
+                       f"(last: {problem}); street numbers are estimated without them "
+                       "for the rest of the run")
+    raise ZipLookupUnavailable(problem)
+
+
 class ZapItem:
     """
     Zap Imoveis listing object
@@ -1517,8 +1587,8 @@ class ZapItem:
                     # Creating a random street number
                     random_number = 1
             # If there is an error with connection
-            # or data type street number will be 1
-            except (ConnectionError, TypeError) as error:
+            # or data type street number will be 13
+            except (ConnectionError, TypeError, ZipLookupUnavailable) as error:
                 logger.info(f"Found error: {error}")
                 random_number = 13
             assert (
@@ -1529,20 +1599,13 @@ class ZapItem:
             ), "Street number must be less than or equal to 15000"
         return random_number
 
-    @backoff.on_exception(backoff.expo, r.exceptions.RequestException, max_tries=10)
     def download_street_complement(self, zip_code):
         """
-        Get street complement from BrasilAberto.com API
+        Get street complement from BrasilAberto.com API (see street_complement)
         Args:
             zip_code (int): Zip code for location
         """
-        response = r.get(
-            f"https://api.brasilaberto.com/v1/zipcode/{zip_code}.json",
-            headers={"Bearer": os.environ["BRASIL_ABERTO_API_KEY_FREE"]},
-        )
-        zip_data = response.json()
-        street_complement = zip_data.get("result").get("complement", "")
-        return street_complement
+        return street_complement(zip_code)
 
     def get_longitude_latitude(self):
         """
