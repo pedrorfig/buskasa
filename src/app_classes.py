@@ -92,14 +92,22 @@ def get_listings(business_type, city):
                 WHERE is_active
                 AND business_type = %(business_type)s
                 AND city = %(city)s
+                -- A home on two portals counts once
+                AND duplicate_of IS NULL
                 GROUP BY 1, 2
             )
             SELECT
                 l.listing_id, l.city, l.neighborhood, l.location_type, l.unit_type,
                 l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
                 l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
-                l.latitude, l.longitude, l.link, l.url, l.photo_url,
-                m.neighborhood_median_price_per_area
+                l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
+                m.neighborhood_median_price_per_area,
+                -- The same home on QuintoAndar, for a second link on the card
+                (
+                    SELECT t.url FROM fact_listings t
+                    WHERE t.duplicate_of = l.listing_id AND t.is_active
+                    ORDER BY t.price LIMIT 1
+                ) AS twin_url
             FROM fact_listings l
             LEFT JOIN medians m
                 ON m.neighborhood = l.neighborhood
@@ -108,6 +116,12 @@ def get_listings(business_type, city):
             AND l.is_active
             AND l.business_type = %(business_type)s
             AND l.city = %(city)s
+            -- A QuintoAndar listing also on ZAP shows as the ZAP one,
+            -- while that one is online
+            AND NOT EXISTS (
+                SELECT 1 FROM fact_listings d
+                WHERE d.listing_id = l.duplicate_of AND d.is_active
+            )
             -- Listings a report showed to be fraud or wrong stay hidden
             AND NOT EXISTS (
                 SELECT 1 FROM listing_reports r
@@ -702,7 +716,12 @@ class App:
             ]
             st.caption(" · ".join(details))
             if isinstance(listing["url"], str):
-                st.link_button("Ver anúncio", listing["url"], use_container_width=True)
+                portal = "QuintoAndar" if listing["source"] == "quintoandar" else "ZAP"
+                st.link_button(f"Ver no {portal}", listing["url"], use_container_width=True)
+            if isinstance(listing["twin_url"], str):
+                st.link_button(
+                    "Também no QuintoAndar", listing["twin_url"], use_container_width=True
+                )
             with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
                 self.create_report_form(listing)
 
@@ -759,7 +778,7 @@ class App:
             f"{report['n_reports']} report(s) no total"
         )
         if isinstance(report["url"], str):
-            st.link_button("Ver anúncio no ZAP", report["url"])
+            st.link_button("Ver anúncio", report["url"])
         if report["status"] != "pending":
             outcome = "confirmado" if report["status"] == "confirmed" else "rejeitado"
             st.info(f"Este report já foi {outcome}.")
