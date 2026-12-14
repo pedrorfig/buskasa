@@ -46,7 +46,7 @@ MIN_PRICE_PER_BUILT_AREA = 300
 MAX_PRICE_PER_BUILT_AREA = 60_000
 
 # Columns used, found by a piece of their header (the files' headers vary a
-# little between years)
+# little between years and sheets)
 COLUMNS = {
     "street": "nome do logradouro",
     "number": "número",
@@ -58,9 +58,13 @@ COLUMNS = {
     "share": "proporção transmitida",
     "built_area": "área construída",
     "use": "descrição do uso",
-    "standard": "descrição do padrão",
+    # One sheet of 2026 spells it "Descrição do pardão"
+    "standard": "descrição do pa",
     "year_built": "acc",
 }
+
+# Details a sheet can go without
+OPTIONAL_COLUMNS = {"standard", "year_built"}
 
 # Street types, titles and joining words, left out of a street's key so that
 # "AV VER JOSE DINIZ" and "Avenida Vereador José Diniz" match
@@ -168,9 +172,10 @@ def find_columns(headers):
             matches = [h for h in matches if "terreno" not in lowered[h]]
         elif column == "year_built":
             matches = [h for h in matches if lowered[h].startswith("acc")]
-        if not matches:
+        if matches:
+            found[matches[0]] = column
+        elif column not in OPTIONAL_COLUMNS:
             raise ValueError(f"No column for {column!r} ('{piece}') in {list(headers)}")
-        found[matches[0]] = column
     return found
 
 
@@ -186,7 +191,10 @@ def read_sales(content, first_year):
         if month is None or month[0] < first_year:
             continue
         columns = find_columns(sheet.columns)
-        frames.append(sheet[list(columns)].rename(columns=columns))
+        frame = sheet[list(columns)].rename(columns=columns)
+        for column in OPTIONAL_COLUMNS - set(frame.columns):
+            frame[column] = None
+        frames.append(frame)
     if not frames:
         return pd.DataFrame(columns=list(COLUMNS))
     return pd.concat(frames, ignore_index=True)

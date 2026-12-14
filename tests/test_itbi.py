@@ -109,6 +109,15 @@ def test_finds_the_recent_years_spreadsheets():
     assert links[0].startswith("https://prefeitura.sp.gov.br/cidade/")
 
 
+def test_tolerates_misspelt_or_missing_details():
+    headers = [h.replace("padrão", "pardão") for h in HEADERS if h != "ACC (IPTU)"]
+    columns = itbi.find_columns(headers)
+    assert columns["Descrição do pardão (IPTU)"] == "standard"
+    assert "year_built" not in columns.values()
+    with pytest.raises(ValueError, match="price"):
+        itbi.find_columns([h for h in HEADERS if "Valor de Transação" not in h])
+
+
 def test_reads_month_sheets_from_the_first_year():
     content = spreadsheet({"DEZ-2023": [row()], "JAN-2025": [row(), row(number=10)],
                            "FEV-2025": [row()]})
