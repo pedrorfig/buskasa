@@ -1,0 +1,214 @@
+"""
+What São Paulo's registered sales (ITBI, loaded by itbi.py) say about a
+listing, for its card: the sales in its building, or on its stretch of
+street when the building has none or its street number is only estimated,
+and how the asking price compares with them.
+
+Comparing needs care: the registry's area is the IPTU built area, which
+includes the unit's share of common areas, so the ad's price per m² is first
+divided by the neighbourhood's measured factor (ref_itbi_area_factors).
+Rentals get the building's facts but no comparison: the registry has sales.
+"""
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Optional
+
+import pandas as pd
+from sqlalchemy import text
+
+from src.street_names import STRETCH_NUMBERS, street_key
+from src.unit_types import UNIT_TYPE_FAMILIES
+
+CITY = "São Paulo"
+# Sales needed to compare a listing with them
+MIN_BUILDING_SALES = 3
+MIN_STRETCH_SALES = 5
+FAMILY = {t: family for family, types in UNIT_TYPE_FAMILIES.items() for t in types}
+MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+
+
+@dataclass
+class Insight:
+    """What the registry says about one listing"""
+    level: str                      # "building" or "stretch"
+    n_sales: int
+    first_sale_date: date
+    last_sale_date: date
+    median_price: int
+    median_price_per_built_area: float
+    year_built: Optional[int] = None
+    standard: Optional[str] = None
+    n_buildings: Optional[int] = None
+    recent_sales: list = field(default_factory=list)
+    # The asking price against the sales, in %: +15 is 15% above
+    gap_pct: Optional[float] = None
+    factor: Optional[float] = None
+
+
+def listing_keys(listings):
+    """
+    How to find each listing in the registry: its street key, its number
+    when it is the ad's own (an estimated one would point at a random
+    building of the block), its CEP, stretch and unit family.
+    """
+    number = pd.to_numeric(listings["street_number"], errors="coerce")
+    zip_code = listings["zip_code"].astype(str).str.replace(r"\D", "", regex=True)
+    return pd.DataFrame({
+        "street_key": listings["street_address"].map(street_key),
+        "street_number": number.where(listings["street_number_is_estimated"].eq(False)),
+        "zip_code": zip_code.where(zip_code.str.len() == 8),
+        "stretch": number // STRETCH_NUMBERS,
+        "family": listings["unit_type"].map(FAMILY),
+    }, index=listings.index)
+
+
+def fetch(conn, keys):
+    """The buildings, stretches and area factors the listings may need"""
+    buildings = keys.dropna(subset=["street_number"])
+    by_name = buildings[buildings.street_key != ""]
+    by_zip = buildings.dropna(subset=["zip_code"])
+    stretches = keys.dropna(subset=["stretch", "family"])
+    stretches = stretches[stretches.street_key != ""]
+    found_buildings = pd.read_sql(text("""
+        SELECT b.* FROM ref_itbi_buildings b
+        JOIN unnest(CAST(:keys AS text[]), CAST(:numbers AS integer[])) AS w(k, n)
+            ON b.street_key = w.k AND b.street_number = w.n
+        WHERE b.city = :city
+        UNION
+        SELECT b.* FROM ref_itbi_buildings b
+        JOIN unnest(CAST(:zips AS text[]), CAST(:zip_numbers AS integer[])) AS w(z, n)
+            ON b.zip_code = w.z AND b.street_number = w.n
+        WHERE b.city = :city
+    """), conn, params={
+        "city": CITY,
+        "keys": list(by_name.street_key), "numbers": [int(n) for n in by_name.street_number],
+        "zips": list(by_zip.zip_code), "zip_numbers": [int(n) for n in by_zip.street_number],
+    })
+    found_stretches = pd.read_sql(text("""
+        SELECT s.* FROM ref_itbi_stretches s
+        JOIN unnest(CAST(:keys AS text[]), CAST(:stretches AS integer[]), CAST(:families AS text[]))
+            AS w(k, s, f)
+            ON s.street_key = w.k AND s.stretch = w.s AND s.unit_type = w.f
+        WHERE s.city = :city
+    """), conn, params={
+        "city": CITY, "keys": list(stretches.street_key),
+        "stretches": [int(s) for s in stretches.stretch], "families": list(stretches.family),
+    })
+    factors = pd.read_sql(text(
+        "SELECT neighborhood, unit_type, factor FROM ref_itbi_area_factors WHERE city = :city"
+    ), conn, params={"city": CITY})
+    return found_buildings, found_stretches, factors
+
+
+def area_factor(factors, neighborhood, family):
+    """The neighbourhood's factor, else the city's, else None"""
+    for place in (neighborhood, ""):
+        match = factors[(factors.neighborhood == place) & (factors.unit_type == family)]
+        if not match.empty:
+            return float(match.factor.iloc[0])
+    return None
+
+
+def insights(listings, buildings, stretches, factors, is_sale):
+    """
+    {listing id: Insight} for the listings the registry knows something
+    about: their building when it has sales, else their stretch of street.
+    """
+    keys = listing_keys(listings)
+    by_name = {(b.street_key, b.street_number): b for b in buildings.itertuples()}
+    by_zip = {(b.zip_code, b.street_number): b for b in buildings.itertuples()}
+    by_stretch = {(s.street_key, s.stretch, s.unit_type): s for s in stretches.itertuples()}
+    found = {}
+    for listing_id, key in keys.iterrows():
+        listing = listings.loc[listing_id]
+        building = None
+        if pd.notna(key.street_number):
+            number = int(key.street_number)
+            building = by_name.get((key.street_key, number)) or by_zip.get((key.zip_code, number))
+        stretch = None
+        if pd.notna(key.stretch) and isinstance(key.family, str):
+            stretch = by_stretch.get((key.street_key, int(key.stretch), key.family))
+        if building is not None:
+            insight = Insight(
+                level="building", n_sales=int(building.n_sales),
+                first_sale_date=building.first_sale_date, last_sale_date=building.last_sale_date,
+                median_price=int(building.median_price),
+                median_price_per_built_area=float(building.median_price_per_built_area),
+                year_built=int(building.year_built) if pd.notna(building.year_built) else None,
+                standard=building.standard if isinstance(building.standard, str) else None,
+                recent_sales=list(building.recent_sales or []),
+            )
+            comparable = (building.n_sales >= MIN_BUILDING_SALES
+                          and building.unit_type == key.family)
+        elif stretch is not None and stretch.n_sales >= MIN_STRETCH_SALES:
+            insight = Insight(
+                level="stretch", n_sales=int(stretch.n_sales),
+                first_sale_date=stretch.first_sale_date, last_sale_date=stretch.last_sale_date,
+                median_price=int(stretch.median_price),
+                median_price_per_built_area=float(stretch.median_price_per_built_area),
+                n_buildings=int(stretch.n_buildings),
+            )
+            comparable = True
+        else:
+            continue
+        factor = area_factor(factors, listing["neighborhood"], key.family)
+        if is_sale and comparable and factor and listing["price_per_area"] > 0:
+            asked = listing["price_per_area"] / factor
+            insight.factor = factor
+            insight.gap_pct = round((asked / insight.median_price_per_built_area - 1) * 100)
+        found[listing_id] = insight
+    return found
+
+
+# ---- Words for the card ---------------------------------------------------------
+
+def month_year(day):
+    return f"{MONTHS[day.month - 1]}/{day.year}"
+
+
+def short_brl(value):
+    """R$ 850 mil, R$ 1,2 mi"""
+    if value >= 1_000_000:
+        return f"R$ {value / 1_000_000:.1f} mi".replace(".", ",")
+    return f"R$ {value / 1000:.0f} mil"
+
+
+def summary_line(insight):
+    """'7 vendas registradas neste prédio desde jan/2024 · mediana R$ 1,2 mi'"""
+    plural = "s" if insight.n_sales != 1 else ""
+    where = ("neste prédio" if insight.level == "building"
+             else f"neste trecho da rua ({insight.n_buildings} prédios ou casas)")
+    return (f"{insight.n_sales} venda{plural} registrada{plural} {where} desde "
+            f"{month_year(insight.first_sale_date)} · mediana {short_brl(insight.median_price)}")
+
+
+def building_line(insight):
+    """'Construído em 1978 · Residencial vertical, padrão B', or None"""
+    parts = []
+    if insight.year_built:
+        parts.append(f"Construído em {insight.year_built}")
+    if insight.standard:
+        parts.append(insight.standard)
+    return " · ".join(parts) or None
+
+
+def gap_badge(insight):
+    """(text, colour) comparing the asking price with the sales, or None"""
+    if insight.gap_pct is None:
+        return None
+    gap = insight.gap_pct
+    if abs(gap) < 5:
+        return "Pedido em linha com as vendas registradas", "gray"
+    where = "do prédio" if insight.level == "building" else "do trecho"
+    if gap > 0:
+        return f"Pedido {gap:.0f}% acima das vendas registradas {where}", "orange"
+    return f"Pedido {-gap:.0f}% abaixo das vendas registradas {where}", "green"
+
+
+def recent_sales_lines(insight):
+    """'ago/2026 · R$ 850 mil · 120 m² construídos', newest first"""
+    return [
+        f"{month_year(date.fromisoformat(sale['date']))} · {short_brl(sale['price'])} · "
+        f"{sale['built_area']:.0f} m² construídos"
+        for sale in insight.recent_sales
+    ]

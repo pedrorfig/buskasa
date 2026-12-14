@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
-from src import reports
+from src import registry, reports
 from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
 from src.unit_types import UNIT_TYPE_FAMILIES
@@ -112,6 +112,7 @@ def get_listings(business_type, city):
                 l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
                 l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
                 l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
+                l.street_address, l.street_number, l.street_number_is_estimated, l.zip_code,
                 m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source
             FROM fact_listings l
             LEFT JOIN medians m
@@ -162,6 +163,25 @@ def get_listings(business_type, city):
 # per m²; the few listings beyond it take the end colours, so they do not
 # squeeze everyone else into the middle of the scale
 COLOUR_PERCENTILES = (1, 99)
+
+
+@st.cache_data(show_spinner=False, ttl="6h")
+def get_registry_insights(listing_ids, business_type, city):
+    """
+    What São Paulo's registered sales say about these listings (see
+    src/registry.py), for their cards. Empty elsewhere, or if the registry
+    cannot be read: the cards then show without it.
+    """
+    if city != registry.CITY or not listing_ids:
+        return {}
+    listings = get_listings(business_type, city).loc[list(listing_ids)]
+    try:
+        with db_manager.get_connection() as conn:
+            buildings, stretches, factors = registry.fetch(conn, registry.listing_keys(listings))
+    except Exception:
+        logger.exception("Could not read the registered sales")
+        return {}
+    return registry.insights(listings, buildings, stretches, factors, business_type == "SALE")
 
 
 def colour_range(prices_per_area):
@@ -705,17 +725,24 @@ class App:
         selected = data.loc[selected_id] if selected_id in data.index else None
         if selected is not None:
             best = best.drop(index=selected_id, errors="ignore")
+        shown = list(best.index) + ([selected_id] if selected is not None else [])
+        insights = get_registry_insights(
+            tuple(sorted(shown)), st.session_state.business_type, st.session_state.city
+        )
         st.markdown(f"**Melhores negócios** · {len(best)} de {len(data)}")
         with st.container(height=CARDS_HEIGHT, border=False, key="listing_cards"):
             if selected is not None:
                 st.caption("Selecionado no mapa")
-                self.create_listing_card(selected, highlighted=True)
+                self.create_listing_card(selected, insights.get(selected_id), highlighted=True)
                 st.divider()
-            for _, listing in best.iterrows():
-                self.create_listing_card(listing)
+            for listing_id, listing in best.iterrows():
+                self.create_listing_card(listing, insights.get(listing_id))
 
-    def create_listing_card(self, listing, highlighted=False):
-        """One listing's card: photo, price, how good a deal, details, link."""
+    def create_listing_card(self, listing, insight=None, highlighted=False):
+        """
+        One listing's card: photo, price, how good a deal, details, what the
+        city's registered sales say (São Paulo), link.
+        """
         is_sale = st.session_state.business_type == "SALE"
         with st.container(border=True, key="selected_card" if highlighted else None):
             if isinstance(listing["photo_url"], str):
@@ -742,6 +769,8 @@ class App:
                 f"{format_brl(listing['price_per_area'])}/m²",
             ]
             st.caption(" · ".join(details))
+            if insight is not None:
+                self.create_registry_insight(insight)
             if isinstance(listing["url"], str):
                 portal = PORTAL_NAMES.get(listing["source"], "ZAP")
                 st.link_button(f"Ver no {portal}", listing["url"], use_container_width=True)
@@ -752,6 +781,32 @@ class App:
                 )
             with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
                 self.create_report_form(listing)
+
+    def create_registry_insight(self, insight):
+        """The listing's building or stretch of street in the city's registered sales"""
+        source = (
+            "Fonte: ITBI da Prefeitura de São Paulo, vendas de imóveis residenciais "
+            "declaradas pelos compradores. A área do registro é a área construída do "
+            "IPTU, que inclui as áreas comuns."
+        )
+        if insight.factor:
+            source += (
+                f" Para comparar, o preço por m² do anúncio foi dividido por "
+                f"{insight.factor:.2f}, quanto a área construída costuma superar a "
+                "área anunciada no bairro."
+            )
+        badge = registry.gap_badge(insight)
+        if badge:
+            text_, colour = badge
+            st.badge(text_, icon=":material/account_balance:", color=colour)
+        st.caption(registry.summary_line(insight), help=source)
+        building = registry.building_line(insight)
+        if building:
+            st.caption(building)
+        lines = registry.recent_sales_lines(insight)
+        if lines:
+            with st.expander("Últimas vendas registradas"):
+                st.markdown("\n".join(f"- {line}" for line in lines))
 
     def create_report_form(self, listing):
         """Report a listing as fraud or wrong; the first report emails the owner."""
