@@ -15,7 +15,6 @@ from src.classes import ZipLookupUnavailable, street_complement
 def fresh_lookup(monkeypatch):
     monkeypatch.setattr(classes, "_street_complements", {})
     monkeypatch.setattr(classes, "_zip_lookup", {"failures": 0, "disabled": False})
-    monkeypatch.setenv("BRASIL_ABERTO_API_KEY_FREE", "dummy")
     monkeypatch.setattr(classes.time, "sleep", lambda seconds: None)
 
 
@@ -29,17 +28,21 @@ def answer(status, body=None):
 
 
 def test_reads_the_complement_and_asks_each_zip_once():
-    ok = answer(200, {"result": {"complement": "de 1001 a 1999 - lado ímpar"}})
+    ok = answer(200, {"cep": "05422-000", "complemento": "de 1001 a 1999 - lado ímpar"})
     with mock.patch.object(classes.r, "get", return_value=ok) as get:
         assert street_complement("05422000") == "de 1001 a 1999 - lado ímpar"
         assert street_complement("05422000") == "de 1001 a 1999 - lado ímpar"
     assert get.call_count == 1
     assert get.call_args.kwargs["timeout"] == classes.ZIP_LOOKUP_TIMEOUT_SECONDS
+    assert get.call_args.args[0] == "https://viacep.com.br/ws/05422000/json/"
 
 
-def test_an_unknown_zip_has_no_complement():
-    with mock.patch.object(classes.r, "get", return_value=answer(404, {})):
+def test_an_unknown_or_malformed_zip_has_no_complement():
+    # ViaCEP answers an unknown ZIP with {"erro": true}, a malformed one with HTTP 400
+    with mock.patch.object(classes.r, "get", return_value=answer(200, {"erro": True})):
         assert street_complement("00000001") == ""
+    with mock.patch.object(classes.r, "get", return_value=answer(400)):
+        assert street_complement("0000") == ""
 
 
 def test_retries_a_busy_api_a_few_times_only():
@@ -49,7 +52,7 @@ def test_retries_a_busy_api_a_few_times_only():
     assert get.call_count == classes.ZIP_LOOKUP_TRIES
 
 
-def test_a_refused_key_is_not_retried_and_a_failed_zip_not_asked_again():
+def test_a_refusal_is_not_retried_and_a_failed_zip_not_asked_again():
     with mock.patch.object(classes.r, "get", return_value=answer(403)) as get:
         for _ in range(2):
             with pytest.raises(ZipLookupUnavailable):

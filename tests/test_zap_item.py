@@ -174,7 +174,7 @@ def test_listing_without_photos_has_no_photo_url(listing, zap_page):
 
 
 def test_street_number_without_the_zip_lookup(listing, zap_page):
-    """When BrasilAberto cannot be reached, the number is a placeholder and the ZIP is not saved"""
+    """When ViaCEP cannot be reached, the number is a placeholder and the ZIP is not saved"""
     listing["link"]["data"]["streetNumber"] = ""
     zap_page.zap_search.existing_zip_codes = pd.DataFrame(columns=["complement"])
     with mock.patch("src.classes.street_complement",
@@ -211,3 +211,17 @@ def test_a_search_keeps_only_its_own_neighbourhoods_listings():
     # Saved as the search spells it, so its stale removal finds them
     assert list(search.listings_to_add.listing_id) == ["1", "2"]
     assert set(search.listings_to_add.neighborhood) == {"Jardim Paulista"}
+
+
+@pytest.mark.parametrize("complement, parity, low, high", [
+    ("de 612 a 1510 - lado par", 0, 612, 1510),
+    ("até 609 - lado ímpar", 1, 1, 609),
+    ("de 3253 ao fim - lado ímpar", 1, 3253, 3354),
+])
+def test_an_estimated_street_number_is_on_its_side_of_the_street(
+        listing, zap_page, complement, parity, low, high):
+    listing["link"]["data"]["streetNumber"] = ""
+    zap_page.zap_search.existing_zip_codes = pd.DataFrame(columns=["complement"])
+    with mock.patch("src.classes.street_complement", return_value=complement):
+        numbers = {ZapItem(listing, zap_page).street_number for _ in range(40)}
+    assert all(n % 2 == parity and low <= n <= high for n in numbers)

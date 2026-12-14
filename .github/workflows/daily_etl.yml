@@ -26,7 +26,6 @@ env:
   # Optional: override the Supabase pooler host
   DB_HOST: ${{ secrets.DB_HOST }}
   BRASIL_ABERTO_API_KEY_PAID: ${{ secrets.BRASIL_ABERTO_API_KEY_PAID }}
-  BRASIL_ABERTO_API_KEY_FREE: ${{ secrets.BRASIL_ABERTO_API_KEY_FREE }}
   # Optional: route ZAP requests through a proxy when this secret is set
   ZAP_PROXY_URL: ${{ secrets.ZAP_PROXY_URL }}
 

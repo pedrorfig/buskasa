@@ -869,10 +869,11 @@ class ZapPage:
         self.zap_page_listings = page_listings
 
 
-# ZIP code lookups (BrasilAberto) only estimate missing street numbers, which
+# ZIP code lookups (ViaCEP, free and keyless) only estimate missing street numbers, which
 # are neither hashed nor used to find duplicates, so they must never hold up
 # a run: a short timeout, few retries, each ZIP asked once per run, and no
-# more asking once the API keeps failing (quota used up, key refused).
+# more asking once the API keeps failing.
+ZIP_LOOKUP_URL = "https://viacep.com.br/ws/{zip_code}/json/"
 ZIP_LOOKUP_TIMEOUT_SECONDS = 10
 ZIP_LOOKUP_TRIES = 3
 ZIP_LOOKUP_MAX_FAILURES = 3
@@ -903,8 +904,8 @@ def street_complement(zip_code):
             time.sleep(2 ** attempt)
         try:
             response = r.get(
-                f"https://api.brasilaberto.com/v1/zipcode/{zip_code}.json",
-                headers={"Bearer": os.environ["BRASIL_ABERTO_API_KEY_FREE"]},
+                ZIP_LOOKUP_URL.format(zip_code=zip_code),
+                headers={"User-Agent": "Buskasa/1.0 (+https://github.com/pedrorfig/buskasa)"},
                 timeout=ZIP_LOOKUP_TIMEOUT_SECONDS,
             )
         except r.exceptions.RequestException as error:
@@ -913,20 +914,24 @@ def street_complement(zip_code):
         if response.status_code == 429 or response.status_code >= 500:
             problem = f"HTTP {response.status_code}"
             continue
-        if response.status_code == 404:
+        # A malformed ZIP code (400) or one ViaCEP does not know
+        # ({"erro": true}) has no range to give
+        if response.status_code in (400, 404):
             _street_complements[zip_code] = ""
             return ""
         if response.ok:
             try:
-                result = response.json().get("result") or {}
+                result = response.json()
             except ValueError:
                 problem = "an answer that is not JSON"
                 break
-            complement = result.get("complement") or ""
+            if not isinstance(result, dict) or result.get("erro"):
+                result = {}
+            complement = result.get("complemento") or ""
             _street_complements[zip_code] = complement
             _zip_lookup["failures"] = 0
             return complement
-        # Another 4xx (key refused, quota used up): retrying will not help
+        # Another 4xx (refused): retrying will not help
         problem = f"HTTP {response.status_code}"
         break
     _street_complements[zip_code] = None
@@ -1487,7 +1492,7 @@ class ZapItem:
         random_number = 1
         if zip_code not in ["", "00000000"]:
             try:
-                # If ZIP code not available, download street complement from Brasil Aberto API
+                # If ZIP code not available, download street complement from ViaCEP
                 if zip_code not in existing_zip_codes.index:
                     street_complement = self.download_street_complement(zip_code)
                     # And add it to the the database
@@ -1536,6 +1541,13 @@ class ZapItem:
                     ):
                         num_max = int(max(street_complement_numbers))
                         random_number = round(random.uniform(1, num_max))
+                    # Each side of a street has its own ZIP code: odd
+                    # numbers on one, even on the other. The ranges end on
+                    # their side's parity, so moving up one stays inside
+                    side = (1 if "ímpar" in street_complement or "impar" in street_complement
+                            else 0 if "lado par" in street_complement else None)
+                    if side is not None and random_number % 2 != side:
+                        random_number += 1
                 else:
                     # Creating a random street number
                     random_number = 1
@@ -1554,7 +1566,7 @@ class ZapItem:
 
     def download_street_complement(self, zip_code):
         """
-        Get street complement from BrasilAberto.com API (see street_complement)
+        Get street complement from ViaCEP (see street_complement)
         Args:
             zip_code (int): Zip code for location
         """
