@@ -334,7 +334,9 @@ class QuintoAndarItem(ZapItem):
         self._db_manager = neighborhood._db_manager
         self._listing_data = result
         is_sale = neighborhood.business_type == "SALE"
-        self.listing_id = f"qa-{result['id']}"
+        # A home offered for both sale and rent has one id on QuintoAndar;
+        # each offer is its own listing here, so the rental one gets a suffix
+        self.listing_id = f"qa-{result['id']}" + ("" if is_sale else "-aluguel")
         self.source = SOURCE
         self.duplicate_of = None
         # QuintoAndar sends no dates; first_seen_at records when we saw it

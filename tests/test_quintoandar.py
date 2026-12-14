@@ -85,6 +85,12 @@ def test_rentals_use_the_monthly_total_like_zap():
     assert item.url.endswith("/alugar")
 
 
+def test_a_home_for_sale_and_for_rent_is_two_listings():
+    sale = QuintoAndarItem(result(7, rent=4000), neighborhood())
+    rental = QuintoAndarItem(result(7, rent=4000), neighborhood("RENTAL"))
+    assert (sale.listing_id, rental.listing_id) == ("qa-7", "qa-7-aluguel")
+
+
 def test_studios_are_apartments_and_houses_homes():
     assert QuintoAndarItem(result(type="StudioOuKitchenette"), neighborhood()).unit_type == "APARTMENT"
     assert QuintoAndarItem(result(type="Casa"), neighborhood(unit_type="HOME")).unit_type == "HOME"
@@ -329,3 +335,15 @@ def test_each_zap_listing_is_the_twin_of_one_quintoandar_listing():
 def test_listings_without_a_location_have_no_twin():
     zap = zap_listings(("Z1", 2, 80, 800000, LAT, LON))
     assert quintoandar.match_twins(qa_listings(("qa-1", 2, 80, 800000, None, None)), zap) == [None]
+
+
+@needs_db
+def test_app_leaves_price_outliers_out_of_the_deals(db):
+    from src.app_classes import get_listings
+
+    insert_zap(db, "Z1")
+    insert_zap(db, "Z2", price=900000, lat=-23.5700)
+    with db.get_transaction() as conn:
+        conn.execute(text("UPDATE fact_listings SET is_price_outlier = (listing_id = 'Z2')"))
+    get_listings.clear()
+    assert set(get_listings("SALE", "São Paulo").index) == {"Z1"}

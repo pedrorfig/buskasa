@@ -215,17 +215,64 @@ def test_quartile_compares_against_flats_too(listing, zap_page):
     ).quantile(0.25)
 
 
-def test_outliers_are_removed_on_both_sides(listing, zap_page):
-    neighborhood = zap_page.zap_search
-    items = []
-    for i, price_per_area in enumerate([100, 101, 102, 103, 104, 105, 10_000, 1]):
-        item = parse(listing, zap_page, f"L{i}")
-        item.price_per_area = price_per_area
-        items.append(item)
-    neighborhood.listings_to_add = transform.convert_to_dataframe(items)
-    neighborhood.remove_outliers()
-    kept = set(neighborhood.listings_to_add["listing_id"])
-    assert kept == {"L0", "L1", "L2", "L3", "L4", "L5"}
+def insert_priced(listing_id, price_per_area, neighborhood="Pinheiros", business_type="RENTAL",
+                  unit_type="APARTMENT", active=True, duplicate_of=None):
+    with database.db_manager.get_transaction() as conn:
+        conn.execute(text(
+            "INSERT INTO fact_listings (listing_id, city, business_type, neighborhood, unit_type,"
+            " price, total_area_m2, price_per_area, is_active, duplicate_of)"
+            " VALUES (:id, 'São Paulo', :business_type, :neighborhood, :unit_type,"
+            " :price_per_area * 100, 100, :price_per_area, :active, :duplicate_of)"),
+            {"id": listing_id, "price_per_area": price_per_area, "neighborhood": neighborhood,
+             "business_type": business_type, "unit_type": unit_type, "active": active,
+             "duplicate_of": duplicate_of})
+
+
+def flagged():
+    return {r["listing_id"] for r in query(
+        "SELECT listing_id FROM fact_listings WHERE is_price_outlier")}
+
+
+def test_price_outliers_are_far_from_their_neighbourhood_median():
+    # Pinheiros rentals around R$ 100/m²: the limits are about 58 and 180
+    for i, price in enumerate(range(80, 125, 1)):
+        insert_priced(f"P{i}", price)
+    insert_priced("cheap", 40)
+    insert_priced("pricey", 260)
+    insert_priced("low-but-fine", 65)
+    insert_priced("free", 0)
+    # Twins are left out: the app hides them anyway
+    insert_priced("twin", 30, duplicate_of="P0")
+    # Other groups and inactive rows are judged apart or not at all
+    insert_priced("sale", 9000, business_type="SALE")
+    insert_priced("gone", 1, active=False)
+    assert transform.flag_price_outliers("São Paulo") == 3
+    assert flagged() == {"cheap", "pricey", "free"}
+    # Nothing changes, nothing is written; a price back in line is unflagged
+    assert transform.flag_price_outliers("São Paulo") == 0
+    with database.db_manager.get_transaction() as conn:
+        conn.execute(text("UPDATE fact_listings SET price_per_area = 95 WHERE listing_id = 'cheap'"))
+    assert transform.flag_price_outliers("São Paulo") == 1
+    assert flagged() == {"pricey", "free"}
+
+
+def test_small_neighbourhoods_use_the_city_spread():
+    for i, price in enumerate(range(80, 125, 1)):
+        insert_priced(f"P{i}", price)
+    # Five listings spread so widely that their own MAD would flag nothing
+    for price in (20, 60, 100, 160, 500):
+        insert_priced(f"B{price}", price, neighborhood="Butantã")
+    transform.flag_price_outliers("São Paulo")
+    assert flagged() == {"B20", "B500"}
+
+
+def test_houses_and_apartments_are_judged_apart():
+    for i, price in enumerate(range(80, 125, 1)):
+        insert_priced(f"P{i}", price)
+    for i, price in enumerate(range(30, 53, 1)):
+        insert_priced(f"H{i}", price, unit_type="TWO_STORY_HOUSE")
+    transform.flag_price_outliers("São Paulo")
+    assert flagged() == set()
 
 
 def test_run_summary_is_recorded():

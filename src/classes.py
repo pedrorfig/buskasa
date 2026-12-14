@@ -406,81 +406,6 @@ class ZapNeighborhood:
                 self.listings_to_add["price_per_area"] <= q_low
             )
 
-    def remove_outliers(self):
-        """
-        Removing outlier on assigned feature with optimized database access
-
-        Args:
-            feature:
-            data_with_outliers:
-        """
-        # Nothing scraped (or nothing parsed): there is nothing to clean
-        if self.listings_to_add.empty:
-            return "No listings to clean"
-        with self._db_manager.get_connection() as conn:
-            filter_conditions = {
-                "neighborhood": self.neighborhood,
-                "city": self.city,
-                "business_type": self.business_type,
-                "min_area": self.min_area,
-                "min_price": self.min_price,
-                "max_price": self.max_price,
-                "unit_types": self.unit_types,
-            }
-            # Only select price_per_area for outlier detection
-            listings_on_db_sql_statement = """
-                SELECT price_per_area
-                    from fact_listings
-                WHERE
-                    city = %(city)s and
-                    neighborhood = %(neighborhood)s and
-                    business_type = %(business_type)s and
-                    unit_type = ANY(%(unit_types)s) and
-                    price >= %(min_price)s and
-                    price <= %(max_price)s and
-                    total_area_m2 >= %(min_area)s and
-                    is_active
-                """
-            listings_on_db = pd.read_sql(
-                listings_on_db_sql_statement, con=conn, params=filter_conditions
-            )
-        search_listings = self.listings_to_add
-
-        if search_listings.empty and listings_on_db.empty:
-            all_listings = pd.DataFrame()
-        elif search_listings.empty:
-            all_listings = listings_on_db
-        elif listings_on_db.empty:
-            all_listings = search_listings
-        else:
-            all_listings = pd.concat([listings_on_db, search_listings])
-
-        if all_listings.shape[0] >= 4:
-            # Calculate interquartile range
-            q_low = all_listings["price_per_area"].quantile(0.25)
-            q_hi = all_listings["price_per_area"].quantile(0.75)
-            inter_q_range = q_hi - q_low
-            # Calculate outlier thresholds to remove anything above
-            # or below limits assigned
-            threshold_high = q_hi + inter_q_range * 1.5
-            threshold_low = q_low - inter_q_range * 1.5
-            outlier_listings = search_listings[
-                (search_listings["price_per_area"] > threshold_high)
-                | (search_listings["price_per_area"] < threshold_low)
-            ]["listing_id"]
-            # Removing price_per_area outlier listings
-            cleaned_listings = search_listings.loc[
-                ~search_listings["listing_id"].isin(outlier_listings), :
-            ]
-            self.listings_to_add = cleaned_listings
-            # Saving listings removed
-            listing_ids_to_remove = self.listing_ids_to_remove
-            listing_ids_to_remove.extend(outlier_listings.to_list())
-            logger.info(f"\tRemoved {len(outlier_listings)} outliers")
-        else:
-            self.listings_to_add = search_listings
-        return "Outliers removed"
-
     def remove_duplicated_listings(self):
         """
         Remove listings that are already on the DB
@@ -1436,9 +1361,16 @@ class ZapItem:
             if business_type in pricing.values() and business_type == "SALE":
                 price = int(pricing.get("price", 0))
             elif business_type in pricing.values() and business_type == "RENTAL":
+                # The monthly total (rent, condo fee and IPTU); some ads send
+                # only its parts
                 price = int(
-                    pricing.get("rentalInfo", {}).get("monthlyRentalTotalPrice", 0)
+                    pricing.get("rentalInfo", {}).get("monthlyRentalTotalPrice") or 0
+                ) or (
+                    int(pricing.get("price") or 0)
+                    + int(pricing.get("monthlyCondoFee") or 0)
+                    + round(int(pricing.get("yearlyIptu") or 0) / 12)
                 )
+        assert price > 0, "Listing has no price"
         return price
 
     def get_listing_title(self):

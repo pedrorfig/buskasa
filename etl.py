@@ -130,7 +130,6 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price,
     zap_neighborhood.concat_listings()
     # Treating listings
     zap_neighborhood.remove_fraudsters()
-    zap_neighborhood.remove_outliers()
     zap_neighborhood.remove_duplicated_listings()
     # Deactivate listings that are no longer available, now that the search
     # has finished and the listings it keeps are known
@@ -201,7 +200,6 @@ def scrape_quintoandar_neighborhood(search, neighborhood, min_area, min_price,
             transform.convert_to_dataframe(items).drop_duplicates(subset="listing_id")
         )
     quintoandar.remove_fraudsters()
-    quintoandar.remove_outliers()
     quintoandar.remove_duplicated_listings()
     quintoandar.remove_stale_listings()
     quintoandar.calculate_price_per_area_first_quartile()
@@ -465,6 +463,7 @@ def main(argv=None):
     for city in sorted(succeeded_cities):
         transform.group_green_density(city)
         transform.group_n_bus_lanes(city)
+        transform.flag_price_outliers(city)
     if succeeded_cities:
         transform.purge_inactive_listings()
 

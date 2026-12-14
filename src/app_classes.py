@@ -118,6 +118,10 @@ def get_listings(business_type, city):
             LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
             WHERE l.price_per_area_in_first_quartile = True
             AND l.is_active
+            -- Ads without a price, or priced far from their neighbours,
+            -- are not deals (see transform.flag_price_outliers)
+            AND l.price > 0
+            AND NOT l.is_price_outlier
             AND l.business_type = %(business_type)s
             AND l.city = %(city)s
             -- A QuintoAndar listing also on ZAP shows as the ZAP one,
@@ -149,6 +153,23 @@ def get_listings(business_type, city):
     logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
 
     return listings
+
+
+
+# The map's colours run from blue to red over this range of the city's price
+# per m²; the few listings beyond it take the end colours, so they do not
+# squeeze everyone else into the middle of the scale
+COLOUR_PERCENTILES = (1, 99)
+
+
+def colour_range(prices_per_area):
+    """The price per m² at the blue and red ends of the map's colour scale"""
+    values = np.asarray(prices_per_area, dtype=float)
+    values = values[np.isfinite(values) & (values > 0)]
+    if values.size == 0:
+        return 0.0, 1.0
+    low, high = np.percentile(values, COLOUR_PERCENTILES)
+    return float(low), float(max(high, low + 1))
 
 
 class App:
@@ -543,7 +564,7 @@ class App:
         )
 
         marker_size = 1 / data["price_per_area"]
-        price_per_area_colorbar = self.city_price_per_area_distribution
+        colour_low, colour_high = colour_range(self.city_price_per_area_distribution)
 
         # Initializing Figure
         fig = go.Figure()
@@ -570,8 +591,8 @@ class App:
                         if st.session_state.business_type == "SALE"
                         else (data["price_per_area"] // 10) * 10
                     ),
-                    cmin=min(price_per_area_colorbar),
-                    cmax=max(price_per_area_colorbar),
+                    cmin=colour_low,
+                    cmax=colour_high,
                     opacity=1,
                 ),
             )
