@@ -1,40 +1,16 @@
-"""Temporary: how BrasilAberto answers each way of sending the key (status and headers only)"""
-import os
+"""Temporary: does ViaCEP give ZIP codes' street-number ranges? (public ZIPs, ranges only)"""
+import time
 import requests
 
-ZIP = "01310100"  # Avenida Paulista, a public ZIP code
-URL = f"https://api.brasilaberto.com/v1/zipcode/{ZIP}.json"
-SHOWN = ("content-type", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset",
-         "retry-after", "server", "cf-ray", "cf-mitigated")
-
-
-def probe(label, key_name, how):
-    key = os.environ.get(key_name) if key_name else None
-    if not key and how != "none":
-        print(f"{label}: {key_name} is not set")
-        return
-    headers = {"User-Agent": "Buskasa/1.0"}
-    if how == "bearer-header":
-        headers["Bearer"] = key
-    elif how == "authorization":
-        headers["Authorization"] = f"Bearer {key}"
+# Public ZIP codes on long avenues, which are split by number range
+ZIPS = ["01310100", "01310200", "01311000", "04538133", "05422010", "22021001", "01452000"]
+for zip_code in ZIPS:
     try:
-        response = requests.get(URL, headers=headers, timeout=15)
-    except requests.RequestException as error:
-        print(f"{label}: {type(error).__name__}")
-        return
-    shown = {k: v for k, v in response.headers.items() if k.lower() in SHOWN}
-    body = response.text
-    kind = "json" if body.lstrip().startswith("{") else ("html" if "<html" in body.lower() else "other")
-    has_result = '"complement"' in body
-    print(f"{label}: HTTP {response.status_code}, {kind}, {len(body)} bytes, "
-          f"has complement field: {has_result}, headers: {shown}")
-    if response.status_code != 200 and kind == "json":
-        # Error messages only, no listing data involved
-        print(f"   error body: {body[:300]}")
-
-
-probe("no key", None, "none")
-for name in ("BRASIL_ABERTO_API_KEY_FREE", "BRASIL_ABERTO_API_KEY_PAID"):
-    probe(f"{name} as 'Bearer' header (current code)", name, "bearer-header")
-    probe(f"{name} as Authorization: Bearer", name, "authorization")
+        response = requests.get(f"https://viacep.com.br/ws/{zip_code}/json/",
+                                headers={"User-Agent": "Buskasa/1.0"}, timeout=15)
+        body = response.json() if response.ok else {}
+        print(f"viacep {zip_code}: HTTP {response.status_code}, complemento={body.get('complemento')!r}, "
+              f"keys={sorted(body)}")
+    except Exception as error:
+        print(f"viacep {zip_code}: {type(error).__name__}: {error}")
+    time.sleep(0.5)
