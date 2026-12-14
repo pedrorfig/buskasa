@@ -56,10 +56,6 @@ RATE_LIMIT_WAIT_SECONDS = 60
 # every search used before, in São Paulo.
 DEFAULT_ADDRESS_POINT = (-23.563579, -46.691607)
 
-# A listing whose price per m² is below the first or above the last of these
-# quantiles of its neighbourhood's is an outlier
-OUTLIER_PERCENTILES = (0.01, 0.99)
-
 # Listing columns that differ on every scrape even when the listing did not
 # change: coordinates get random noise, estimated street numbers are random,
 # and the flags depend on today's date. They are set when the row is first
@@ -409,77 +405,6 @@ class ZapNeighborhood:
             self.listings_to_add["price_per_area_in_first_quartile"] = (
                 self.listings_to_add["price_per_area"] <= q_low
             )
-
-    def remove_outliers(self):
-        """
-        Removing outlier on assigned feature with optimized database access
-
-        Args:
-            feature:
-            data_with_outliers:
-        """
-        # Nothing scraped (or nothing parsed): there is nothing to clean
-        if self.listings_to_add.empty:
-            return "No listings to clean"
-        with self._db_manager.get_connection() as conn:
-            filter_conditions = {
-                "neighborhood": self.neighborhood,
-                "city": self.city,
-                "business_type": self.business_type,
-                "min_area": self.min_area,
-                "min_price": self.min_price,
-                "max_price": self.max_price,
-                "unit_types": self.unit_types,
-            }
-            # Only select price_per_area for outlier detection
-            listings_on_db_sql_statement = """
-                SELECT price_per_area
-                    from fact_listings
-                WHERE
-                    city = %(city)s and
-                    neighborhood = %(neighborhood)s and
-                    business_type = %(business_type)s and
-                    unit_type = ANY(%(unit_types)s) and
-                    price >= %(min_price)s and
-                    price <= %(max_price)s and
-                    total_area_m2 >= %(min_area)s and
-                    is_active
-                """
-            listings_on_db = pd.read_sql(
-                listings_on_db_sql_statement, con=conn, params=filter_conditions
-            )
-        search_listings = self.listings_to_add
-
-        if search_listings.empty and listings_on_db.empty:
-            all_listings = pd.DataFrame()
-        elif search_listings.empty:
-            all_listings = listings_on_db
-        elif listings_on_db.empty:
-            all_listings = search_listings
-        else:
-            all_listings = pd.concat([listings_on_db, search_listings])
-
-        if all_listings.shape[0] >= 4:
-            threshold_low, threshold_high = price_per_area_fences(
-                all_listings["price_per_area"]
-            )
-            outlier_listings = search_listings[
-                (search_listings["price_per_area"] > threshold_high)
-                | (search_listings["price_per_area"] < threshold_low)
-                | ~(search_listings["price_per_area"] > 0)
-            ]["listing_id"]
-            # Removing price_per_area outlier listings
-            cleaned_listings = search_listings.loc[
-                ~search_listings["listing_id"].isin(outlier_listings), :
-            ]
-            self.listings_to_add = cleaned_listings
-            # Saving listings removed
-            listing_ids_to_remove = self.listing_ids_to_remove
-            listing_ids_to_remove.extend(outlier_listings.to_list())
-            logger.info(f"\tRemoved {len(outlier_listings)} outliers")
-        else:
-            self.listings_to_add = search_listings
-        return "Outliers removed"
 
     def remove_duplicated_listings(self):
         """
@@ -921,20 +846,6 @@ class ZapPage:
         items = self.zap_items_to_add
         page_listings = transform.convert_to_dataframe(items)
         self.zap_page_listings = page_listings
-
-
-def price_per_area_fences(prices_per_area):
-    """
-    The lowest and highest price per m² that are not outliers: the
-    OUTLIER_PERCENTILES of comparable listings with a price. Works the same
-    for sales and rentals; a listing without a price is always an outlier.
-
-    Args:
-        prices_per_area (pd.Series): Price per m² of comparable listings
-    """
-    priced = prices_per_area[prices_per_area > 0].astype(float)
-    low, high = priced.quantile(list(OUTLIER_PERCENTILES))
-    return float(low), float(high)
 
 
 # ZIP code lookups (BrasilAberto) only estimate missing street numbers, which

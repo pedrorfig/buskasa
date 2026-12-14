@@ -335,3 +335,15 @@ def test_each_zap_listing_is_the_twin_of_one_quintoandar_listing():
 def test_listings_without_a_location_have_no_twin():
     zap = zap_listings(("Z1", 2, 80, 800000, LAT, LON))
     assert quintoandar.match_twins(qa_listings(("qa-1", 2, 80, 800000, None, None)), zap) == [None]
+
+
+@needs_db
+def test_app_leaves_price_outliers_out_of_the_deals(db):
+    from src.app_classes import get_listings
+
+    insert_zap(db, "Z1")
+    insert_zap(db, "Z2", price=900000, lat=-23.5700)
+    with db.get_transaction() as conn:
+        conn.execute(text("UPDATE fact_listings SET is_price_outlier = (listing_id = 'Z2')"))
+    get_listings.clear()
+    assert set(get_listings("SALE", "São Paulo").index) == {"Z1"}

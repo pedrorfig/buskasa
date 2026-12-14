@@ -118,8 +118,10 @@ def get_listings(business_type, city):
             LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
             WHERE l.price_per_area_in_first_quartile = True
             AND l.is_active
-            -- Ads without a price are not deals
+            -- Ads without a price, or priced far from their neighbours,
+            -- are not deals (see transform.flag_price_outliers)
             AND l.price > 0
+            AND NOT l.is_price_outlier
             AND l.business_type = %(business_type)s
             AND l.city = %(city)s
             -- A QuintoAndar listing also on ZAP shows as the ZAP one,

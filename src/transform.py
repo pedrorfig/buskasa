@@ -4,11 +4,22 @@ import pandas as pd
 from sqlalchemy import text
 from src.database import db_manager
 import src.extract as extract
+from src.unit_types import UNIT_TYPE_FAMILIES
 
 # Configure logging
 logging.basicConfig(format="%(asctime)s %(name)-12s %(levelname)-8s %(message)s", level=logging.INFO)
 # Create logger object
 logger = logging.getLogger(__name__)
+
+# Price outliers (see flag_price_outliers): a listing is one when its log
+# price per m² is more than OUTLIER_MADS median absolute deviations from its
+# group's median. MAD_SCALE puts the MAD on the scale of a standard deviation.
+OUTLIER_MADS = 3.5
+MAD_SCALE = 1.4826
+# Groups smaller than this use the city's spread instead of their own
+OUTLIER_MIN_GROUP = 20
+# So a group of near-identical prices does not flag everything else
+OUTLIER_MIN_MAD = 0.05
 
 
 def convert_to_dataframe(data):
@@ -156,6 +167,107 @@ def group_n_bus_lanes(city):
         result = conn.execute(query, parameters)
         logger.info(f"\tUpdated {result.rowcount} listings")
     return result.rowcount
+
+def flag_price_outliers(city):
+    """
+    Set is_price_outlier on the city's active listings. Listings are compared
+    within their group: business type, neighbourhood and unit family
+    (apartments or houses), with ZAP and QuintoAndar pooled. QuintoAndar
+    listings with a ZAP twin are left out: the app hides them anyway.
+
+    With x = ln(price per m²), m the group's median of x and
+    MAD = 1.4826 * median(|x - m|), a listing is an outlier when
+    |x - m| > OUTLIER_MADS * MAD, or when it has no price. Groups with fewer
+    than OUTLIER_MIN_GROUP priced listings use the city's MAD (each listing's
+    distance from its own group's median). Only rows whose flag changes are
+    written.
+    """
+    logger.info("Flagging price outliers")
+    with db_manager.get_transaction() as conn:
+        result = conn.execute(
+            text(
+                """
+                WITH priced AS MATERIALIZED (
+                    -- Read from fact_listings_price_stats_idx alone
+                    SELECT listing_id, business_type, neighborhood,
+                           unit_type = ANY(:homes) AS is_home, price_per_area
+                    FROM fact_listings
+                    WHERE city = :city AND is_active AND duplicate_of IS NULL
+                ),
+                logs AS MATERIALIZED (
+                    SELECT business_type, neighborhood, is_home, ln(price_per_area) AS x
+                    FROM priced
+                    WHERE price_per_area > 0
+                ),
+                groups AS MATERIALIZED (
+                    SELECT business_type, neighborhood, is_home, count(*) AS n,
+                           percentile_cont(0.5) WITHIN GROUP (ORDER BY x) AS m
+                    FROM logs
+                    GROUP BY 1, 2, 3
+                ),
+                deviations AS MATERIALIZED (
+                    SELECT l.business_type, l.neighborhood, l.is_home, abs(l.x - g.m) AS dev
+                    FROM logs l JOIN groups g USING (business_type, neighborhood, is_home)
+                ),
+                group_mad AS (
+                    SELECT business_type, neighborhood, is_home,
+                           :mad_scale * percentile_cont(0.5) WITHIN GROUP (ORDER BY dev) AS mad
+                    FROM deviations
+                    GROUP BY 1, 2, 3
+                ),
+                city_mad AS (
+                    SELECT business_type,
+                           :mad_scale * percentile_cont(0.5) WITHIN GROUP (ORDER BY dev) AS mad
+                    FROM deviations
+                    GROUP BY 1
+                ),
+                limits AS MATERIALIZED (
+                    SELECT g.business_type, g.neighborhood, g.is_home, g.m,
+                           greatest(CASE WHEN g.n >= :min_group THEN gm.mad ELSE cm.mad END,
+                                    :min_mad) AS mad
+                    FROM groups g
+                    JOIN group_mad gm USING (business_type, neighborhood, is_home)
+                    JOIN city_mad cm USING (business_type)
+                ),
+                outliers AS MATERIALIZED (
+                    SELECT p.listing_id
+                    FROM priced p
+                    LEFT JOIN limits lim USING (business_type, neighborhood, is_home)
+                    WHERE CASE
+                        WHEN p.price_per_area IS NULL OR p.price_per_area <= 0 THEN true
+                        WHEN lim.m IS NULL THEN false
+                        ELSE abs(ln(p.price_per_area) - lim.m) > :mads * lim.mad
+                    END
+                ),
+                -- Only this run's outliers and the rows flagged before are
+                -- read, and only those whose flag changes are written
+                changes AS (
+                    SELECT listing_id, true AS is_outlier FROM outliers
+                    UNION ALL
+                    SELECT listing_id, false
+                    FROM fact_listings
+                    WHERE city = :city AND is_price_outlier
+                    AND listing_id NOT IN (SELECT listing_id FROM outliers)
+                )
+                UPDATE fact_listings f
+                SET is_price_outlier = c.is_outlier
+                FROM changes c
+                WHERE f.listing_id = c.listing_id
+                AND f.is_price_outlier IS DISTINCT FROM c.is_outlier
+                """
+            ),
+            {
+                "city": city,
+                "homes": list(UNIT_TYPE_FAMILIES["HOME"]),
+                "mads": OUTLIER_MADS,
+                "mad_scale": MAD_SCALE,
+                "min_group": OUTLIER_MIN_GROUP,
+                "min_mad": OUTLIER_MIN_MAD,
+            },
+        )
+        logger.info(f"\tUpdated {result.rowcount} listings")
+    return result.rowcount
+
 
 def purge_inactive_listings(days=60):
     """
