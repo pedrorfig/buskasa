@@ -285,59 +285,68 @@ def home_sales(rows, first_date):
 
 # ---- Summaries ------------------------------------------------------------------
 
-def most_common(values):
-    values = values.dropna()
-    return values.mode().iloc[0] if not values.empty else None
+def most_common(sales, keys, column):
+    """Each group's most frequent value of `column` (the smallest on a tie), or None"""
+    counts = (sales.dropna(subset=[column]).groupby(keys + [column]).size()
+              .rename("n").reset_index()
+              .sort_values(keys + ["n", column], ascending=[True] * len(keys) + [False, True]))
+    return counts.drop_duplicates(keys).set_index(keys)[column]
 
 
-def summary(group):
-    """Statistics of a group of sales"""
-    price_per_area = group.price / group.built_area
-    return {
-        "n_sales": len(group),
-        "median_price": int(round(float(group.price.median()))),
-        "median_built_area": round(float(group.built_area.median()), 1),
-        "median_price_per_built_area": int(round(float(price_per_area.median()))),
-        "p25_price_per_built_area": int(round(float(price_per_area.quantile(0.25)))),
-        "p75_price_per_built_area": int(round(float(price_per_area.quantile(0.75)))),
-        "first_sale_date": group.date.min().date(),
-        "last_sale_date": group.date.max().date(),
-        "street_name": most_common(group.street_name),
-    }
+def summaries(sales, keys):
+    """Statistics of the sales of each group of `keys`, one row per group"""
+    sales = sales.assign(price_per_area=sales.price / sales.built_area)
+    grouped = sales.groupby(keys)
+    stats = pd.DataFrame({
+        "n_sales": grouped.size(),
+        "median_price": grouped.price.median().round().astype("int64"),
+        "median_built_area": grouped.built_area.median().round(1),
+        "median_price_per_built_area": grouped.price_per_area.median().round().astype("int64"),
+        "p25_price_per_built_area": grouped.price_per_area.quantile(0.25).round().astype("int64"),
+        "p75_price_per_built_area": grouped.price_per_area.quantile(0.75).round().astype("int64"),
+        "first_sale_date": grouped.date.min().dt.date,
+        "last_sale_date": grouped.date.max().dt.date,
+    })
+    stats["street_name"] = most_common(sales, keys, "street_name")
+    return stats
+
+
+def records(frame):
+    """Plain Python rows, with None for missing values"""
+    frame = frame.astype(object).where(frame.notna(), None)
+    return [{k: (v.item() if isinstance(v, np.generic) else v) for k, v in row.items()}
+            for row in frame.to_dict("records")]
 
 
 def buildings(sales):
     """One row per building (street and number) with its sales' statistics"""
-    rows = []
-    for (key, number), group in sales.groupby(["street_key", "street_number"], sort=True):
-        latest = group.sort_values(["date", "price"], ascending=[False, False]).head(RECENT_SALES)
-        year_built = most_common(group.year_built)
-        rows.append({
-            "city": CITY, "street_key": key, "street_number": int(number),
-            **summary(group),
-            "zip_code": most_common(group.zip_code),
-            "unit_type": most_common(group.unit_type),
-            "year_built": int(year_built) if year_built is not None else None,
-            "standard": most_common(group.standard),
-            "recent_sales": [
-                {"date": d.date().isoformat(), "price": int(round(float(p))),
-                 "built_area": round(float(a), 1)}
-                for d, p, a in zip(latest.date, latest.price, latest.built_area)
-            ],
-        })
+    keys = ["street_key", "street_number"]
+    stats = summaries(sales, keys)
+    for column in ("zip_code", "unit_type", "year_built", "standard"):
+        stats[column] = most_common(sales, keys, column)
+    stats["year_built"] = stats.year_built.astype("Int64")
+    latest = (sales.sort_values(keys + ["date", "price"], ascending=[True, True, False, False])
+              .groupby(keys).head(RECENT_SALES))
+    stats["recent_sales"] = pd.Series({
+        key: [{"date": d.date().isoformat(), "price": int(round(p)), "built_area": round(float(a), 1)}
+              for d, p, a in zip(group.date, group.price, group.built_area)]
+        for key, group in latest.groupby(keys)
+    })
+    rows = records(stats.reset_index())
+    for row in rows:
+        row["city"] = CITY
     return rows
 
 
 def stretches(sales):
     """One row per stretch of STRETCH_NUMBERS street numbers"""
     sales = sales.assign(stretch=sales.street_number // STRETCH_NUMBERS)
-    rows = []
-    for (key, stretch), group in sales.groupby(["street_key", "stretch"], sort=True):
-        rows.append({
-            "city": CITY, "street_key": key, "stretch": int(stretch),
-            "n_buildings": int(group.street_number.nunique()),
-            **summary(group),
-        })
+    keys = ["street_key", "stretch"]
+    stats = summaries(sales, keys)
+    stats["n_buildings"] = sales.groupby(keys).street_number.nunique()
+    rows = records(stats.reset_index())
+    for row in rows:
+        row["city"] = CITY
     return rows
 
 
