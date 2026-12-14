@@ -196,3 +196,18 @@ def test_a_listing_without_a_price_fails_to_parse(listing, zap_page):
     pricing.update(price=0, monthlyCondoFee=0, yearlyIptu=0)
     with pytest.raises(AssertionError, match="no price"):
         ZapItem(listing, zap_page)
+
+
+def test_a_search_keeps_only_its_own_neighbourhoods_listings():
+    from src.classes import ZapNeighborhood
+
+    search = ZapNeighborhood("São Paulo", "São Paulo", "Jardim Paulista", "APARTMENT", "APARTMENT",
+                             "UnitSubType_NONE,DUPLEX,TRIPLEX", "SALE", 2000000, 200000, 30, 1)
+    search.listings_to_add = pd.DataFrame({
+        "listing_id": ["1", "2", "3"],
+        "neighborhood": ["Jardim Paulista", "jardim paulísta ", "Santo Amaro"],
+    })
+    search.keep_own_neighborhood()
+    # Saved as the search spells it, so its stale removal finds them
+    assert list(search.listings_to_add.listing_id) == ["1", "2"]
+    assert set(search.listings_to_add.neighborhood) == {"Jardim Paulista"}

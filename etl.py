@@ -130,6 +130,7 @@ def scrape_neighborhood(search, neighborhood, min_area, min_price, max_price,
     zap_neighborhood.concat_zip_codes()
     zap_neighborhood.concat_listings()
     # Treating listings
+    zap_neighborhood.keep_own_neighborhood()
     zap_neighborhood.remove_fraudsters()
     zap_neighborhood.remove_duplicated_listings()
     # Deactivate listings that are no longer available, now that the search

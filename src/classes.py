@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 import src.extract as extract
 import src.transform as transform
+from src.cross_source import normalise
 
 from src.database import (
     bulk_ops,
@@ -300,6 +301,26 @@ class ZapNeighborhood:
             zap_page:
         """
         self.zap_pages.append(zap_page)
+
+    def keep_own_neighborhood(self):
+        """
+        Keep only the listings ZAP places in the searched neighbourhood,
+        spelled as the search spells it.
+
+        A search sometimes returns a few listings labelled with another
+        neighbourhood. Saved under that label, they were never deactivated
+        (a search only deactivates its own neighbourhood's listings), and,
+        alone or nearly alone in their neighbourhood, they always counted
+        as deals. Those from a neighbourhood that is searched are found by
+        its own search.
+        """
+        listings = self.listings_to_add
+        if listings.empty or "neighborhood" not in listings:
+            return
+        own = listings["neighborhood"].map(normalise) == normalise(self.neighborhood)
+        if (~own).any():
+            logger.info(f"\t\tLeft out {(~own).sum()} listings placed in another neighbourhood")
+        self.listings_to_add = listings[own].assign(neighborhood=self.neighborhood)
 
     def remove_fraudsters(self):
         """
