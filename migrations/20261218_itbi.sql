@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS ref_itbi_buildings (
     PRIMARY KEY (city, street_key, street_number)
 );
 
+-- A building is found by its street name and number first, and by CEP and
+-- number when the ad's street name is spelt differently
+CREATE INDEX IF NOT EXISTS ref_itbi_buildings_zip_idx
+    ON ref_itbi_buildings (zip_code, street_number);
+
 -- One row per stretch of 200 street numbers (São Paulo numbers houses by
 -- metres from the street's start), for listings whose building has no sales
 CREATE TABLE IF NOT EXISTS ref_itbi_stretches (
