@@ -791,9 +791,9 @@ class App:
         )
         if insight.factor:
             source += (
-                f" Para comparar, o preço por m² do anúncio foi dividido por "
-                f"{insight.factor:.2f}, quanto a área construída costuma superar a "
-                "área anunciada no bairro."
+                f" Para comparar com o anúncio, o preço por m² das vendas foi levado à área "
+                f"anunciada: multiplicado por {insight.factor:.2f}, quanto a área construída "
+                "costuma superar a área anunciada no bairro."
             )
         badge = registry.gap_badge(insight)
         if badge:

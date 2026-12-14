@@ -151,10 +151,9 @@ def insights(listings, buildings, stretches, factors, is_sale):
             comparable = True
         else:
             continue
-        factor = area_factor(factors, listing["neighborhood"], key.family)
-        if is_sale and comparable and factor and listing["price_per_area"] > 0:
-            asked = listing["price_per_area"] / factor
-            insight.factor = factor
+        insight.factor = area_factor(factors, listing["neighborhood"], key.family)
+        if is_sale and comparable and insight.factor and listing["price_per_area"] > 0:
+            asked = listing["price_per_area"] / insight.factor
             insight.gap_pct = round((asked / insight.median_price_per_built_area - 1) * 100)
         found[listing_id] = insight
     return found
@@ -173,13 +172,31 @@ def short_brl(value):
     return f"R$ {value / 1000:.0f} mil"
 
 
+def brl_per_area(value):
+    """R$ 9.600/m²"""
+    return f"R$ {value:,.0f}/m²".replace(",", ".")
+
+
+def median_line(insight):
+    """
+    The sales' median: the total price in a building, whose homes are much
+    alike; on a stretch of street, whose homes differ in size, the price per
+    m², in the ad's terms (times the area factor) when there is a factor
+    """
+    if insight.level == "building":
+        return f"mediana {short_brl(insight.median_price)}"
+    if insight.factor:
+        return f"mediana {brl_per_area(insight.median_price_per_built_area * insight.factor)}"
+    return f"mediana {brl_per_area(insight.median_price_per_built_area)} construído"
+
+
 def summary_line(insight):
     """'7 vendas registradas neste prédio desde jan/2024 · mediana R$ 1,2 mi'"""
     plural = "s" if insight.n_sales != 1 else ""
     where = ("neste prédio" if insight.level == "building"
              else f"neste trecho da rua ({insight.n_buildings} prédios ou casas)")
     return (f"{insight.n_sales} venda{plural} registrada{plural} {where} desde "
-            f"{month_year(insight.first_sale_date)} · mediana {short_brl(insight.median_price)}")
+            f"{month_year(insight.first_sale_date)} · {median_line(insight)}")
 
 
 def building_line(insight):
