@@ -9,7 +9,7 @@ SHOWN = ("content-type", "x-ratelimit-limit", "x-ratelimit-remaining", "x-rateli
 
 
 def probe(label, key_name, how):
-    key = os.environ.get(key_name)
+    key = os.environ.get(key_name) if key_name else None
     if not key and how != "none":
         print(f"{label}: {key_name} is not set")
         return
