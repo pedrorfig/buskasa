@@ -378,37 +378,43 @@ def row_hash(row):
 def save(conn, table_name, rows, key):
     """
     Make the city's rows of `table_name` exactly `rows`: insert new ones,
-    rewrite only those that changed, delete those gone.
+    rewrite only those that changed, delete those gone. The stored hashes are
+    read first, so only new and changed rows travel to the database.
 
     Returns:
         tuple: (rows written, rows deleted)
     """
     table = _reflect_table(table_name)
-    rows = [{**row, "content_hash": row_hash(row)} for row in rows]
-    written = 0
-    if rows:
-        statement = pg_insert(table)
-        update = {c: statement.excluded[c] for c in rows[0] if c not in key}
-        update["updated_at"] = text("now()")
-        statement = statement.on_conflict_do_update(
-            index_elements=key, set_=update,
-            where=table.c.content_hash.is_distinct_from(statement.excluded.content_hash),
-        ).returning(table.c[key[0]])
-        for start in range(0, len(rows), 1000):
-            written += len(conn.execute(statement.values(rows[start:start + 1000])).fetchall())
     other = [k for k in key if k != "city"]
-    deleted = conn.execute(
-        text(f"""
-            DELETE FROM {table_name} t
-            WHERE t.city = :city
-            AND ({', '.join('t.' + k for k in other)}) NOT IN (
-                SELECT {', '.join(f'unnest(CAST(:{k} AS {"text" if k == "street_key" else "integer"}[]))'
-                                  for k in other)}
-            )
-        """),
-        {"city": CITY, **{k: [row[k] for row in rows] for k in other}},
-    ).rowcount
-    return written, deleted
+    stored = {
+        tuple(r[:-1]): r[-1]
+        for r in conn.execute(
+            text(f"SELECT {', '.join(other)}, content_hash FROM {table_name} WHERE city = :city"),
+            {"city": CITY},
+        )
+    }
+    rows = [{**row, "content_hash": row_hash(row)} for row in rows]
+    changed = [row for row in rows if stored.get(tuple(row[k] for k in other)) != row["content_hash"]]
+    if changed:
+        statement = pg_insert(table)
+        update = {c: statement.excluded[c] for c in changed[0] if c not in key}
+        update["updated_at"] = text("now()")
+        statement = statement.on_conflict_do_update(index_elements=key, set_=update)
+        for start in range(0, len(changed), 1000):
+            conn.execute(statement.values(changed[start:start + 1000]))
+    gone = set(stored) - {tuple(row[k] for k in other) for row in rows}
+    if gone:
+        types = {"street_key": "text", "street_number": "integer", "stretch": "integer"}
+        conn.execute(
+            text(f"""
+                DELETE FROM {table_name} t
+                USING unnest({', '.join(f'CAST(:{k} AS {types[k]}[])' for k in other)})
+                    AS gone({', '.join(other)})
+                WHERE t.city = :city AND {' AND '.join(f'gone.{k} = t.{k}' for k in other)}
+            """),
+            {"city": CITY, **{k: [g[i] for g in gone] for i, k in enumerate(other)}},
+        )
+    return len(changed), len(gone)
 
 
 def known_versions(conn):
@@ -464,7 +470,8 @@ def load(force=False, today=None, session=None, dry_run=False):
     if dry_run:
         n_sales = pd.Series([b["n_sales"] for b in building_rows])
         done = {
-            "files": len(links), "sales": len(sales), "apartments": int((sales.unit_type == "APARTMENT").sum()),
+            "files": len(links), "sales": len(sales),
+            "apartments": int((sales.unit_type == "APARTMENT").sum()),
             "buildings": len(building_rows), "buildings_with_3_sales": int((n_sales >= 3).sum()),
             "stretches": len(stretch_rows),
             "median_price_per_built_area": int((sales.price / sales.built_area).median()),
