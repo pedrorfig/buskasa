@@ -1,95 +1,59 @@
 # Buskasa: plan for a more professional, reliable app (at the same running cost)
 
-## Progress (as of 2026-12-12)
+## Progress (as of 2026-12-14)
 
 ### Done and merged
-- **PR #1, Phase 0: ETL running again.**
-  - setup-python@v6 with Python 3.12, `config/searches.yaml`, requirements split into app and ETL.
-  - Scraper fixed for ZAP's new format; the app cache expires after 6h.
-- **PR #2, Phase 1: disk IO cut.**
-  - Upserts with a content hash, so unchanged listings write nothing.
-  - Soft-deletes plus a purge after 60 days.
-  - Groupings write only changed rows, once per city.
-  - Indexes, including `fact_listings_app_idx` for the app.
-  - Cloudflare block → immediate stop plus a retry job on a fresh runner.
-  - Keep-alive workflow and CI tests workflow.
-  - Migration `20261210_reduce_disk_io.sql` applied through the connector.
-- **One-off cleanup** through the connector: 86,097 listings not seen since the new code went live were deactivated, 21,462 of them shown in the app.
-- **PR #3: full coverage.**
-  - The price range is split recursively whenever a search would exceed ZAP's 1500-result cap. `search.totalCount` lets an oversized band be found with 1 request.
-  - Unit type families in `src/unit_types.py`: flats, penthouses and lofts count as apartments, and two-storey, condominium and village houses as homes. Used for stale removal, the quartile, the outliers and the app filter.
-  - Overpass retries on 429/5xx.
-  - Outlier filter fixed (`|`).
-  - The `precision` reset bug fixed.
-- **PR #4: rate limit.** ZAP's Cloudflare allows about 150 requests a minute, so requests are spaced 0.6s apart, with a 60s wait on a 429.
-- **PR #6: single neighbourhoods.** `etl.py --neighborhood NAME`, and a comma-separated `neighborhoods` input on the workflow.
 
-- **PR #8: rest of Phase 2.**
-  - `etl_runs` table (one row per search per run) plus a summary table on the GitHub run page. Migration `20261211_etl_runs.sql` applied.
-  - `address_points` per city in `config/searches.yaml`; Rio has its own.
-  - `street_number_is_estimated` flag; estimated numbers left out of the duplicate key.
-- **PR #9: map-cell bug.** Bus-lane and greenery figures were looked up from the noised coordinates, so about 1 in 5 listings changed cell, and was rewritten, on every run. They now use the real point.
-- **PR #10: duplicate tie-break, plus this plan as `docs/plan.md`.** Twins at the same price no longer swap places between runs; the lowest listing id wins.
+**Phase 0–1: ETL running again, disk IO cut**
+- **#1:** setup-python@v6 with Python 3.12, `config/searches.yaml`, requirements split into app and ETL, scraper fixed for ZAP's new format, app cache expires after 6h.
+- **#2:** upserts with a content hash (unchanged listings write nothing), soft deletes plus a purge after 60 days, groupings written once per city and only where changed, indexes, a retry job on a fresh runner after a Cloudflare block, keep-alive and CI test workflows.
+- **One-off cleanup:** 86,097 listings not seen since the new code went live were deactivated, 21,462 of them shown in the app.
 
-### Runs so far
-- **First full run** (48670741504): 1h15, 51k saved (all new or changed, as expected on a first run), 38k deactivated.
-- **RJ sale with the split and the throttle** (48691331399): 18.5 min, no 429, no truncation. RJ sale active listings went from 7,015 to 15,749. The earlier rerun already logged about 75% of listings as unchanged.
-- **Botafogo reruns** (from `etl_runs`): 617 rows written before #9, then 620 and 204 after it. Most of the 204 were twins swapping, fixed in #10.
-- **Full run after #10** (48839843546, Dec 11):
-  - The first job was blocked by Cloudflare on its first request. The retry job ran all 6 searches in 1h52: no 429, nothing cut off by the cap, 71 parse failures (all our own area/parking checks).
-  - SP: 67k saved, **all** written. Expected once: SP hadn't run since the hash changed (precision, #9 cells, #10 twins).
-  - RJ apartment sale: 7,087 of 14,776 written (48%), the cells and twins settling. RJ rental: all written, also its first run since the hash change.
-  - **The run shows as failed although the retry succeeded**, because the first job's failure marks the whole run.
-  - Database: `fact_listings` 249 MB, 207k rows (about 80k active), 34k dead rows, autovacuum ran at the end.
-  - Flats and penthouses are still searched for (`get_unit_type_v3`), but ZAP now labels them all `APARTMENT`. The old `FLAT`/`PENTHOUSE` rows are all inactive, so nothing is lost.
+**Phase 2: scraper robustness**
+- **#3:** price bands split recursively past ZAP's 1,500-result cap; unit type families (`src/unit_types.py`); Overpass retries; the outlier `&`/`|` bug and the `precision` reset fixed.
+- **#4:** ZAP requests 0.6 s apart, a 60 s wait on a 429 (about 150 requests a minute allowed).
+- **#5, #7:** taking the area from the description was tried and removed (it broke every listing).
+- **#6:** `--neighborhood` and a `neighborhoods` workflow input, to run some neighbourhoods only.
+- **#8:** `etl_runs` (one row per search per run) and a summary on the run page; `address_points` per city; `street_number_is_estimated`, left out of the duplicate key.
+- **#9:** map cells looked up from the real point, not the noised one (1 in 5 listings was rewritten every run).
+- **#10, #11:** the same twin wins every run; bathrooms left out of the duplicate key; a run shows green when the retry succeeds.
+- **#22:** ZIP code lookups fail fast: 10 s timeout, 3 tries, each ZIP asked once per run, off after 3 failures in a row.
+- **#25:** a ZAP search keeps only its own neighbourhood's listings. Listings labelled with an unsearched neighbourhood were never deactivated and, alone in their group, always counted as deals; the 31 still active were deactivated by hand.
+
+**Phase 2b: more sources**
+- **#19, #21:** QuintoAndar as a second source (`fact_listings.source`, `duplicate_of`). Each source deactivates only its own listings. A home on several portals shows once, with a link to the other portal. Twin rule: same bedrooms, area ±2%, price ±3%, ≤150 m, one-to-one, closest pairs first.
+- **#23:** QuintoAndar rentals get their own id (`qa-<id>-aluguel`), so a home for sale and rent is two listings.
+- **#24:** Loft as a third source (`src/loft.py`). One listing per Loft card, priced at the group's cheapest ad. Sale searches split by price band past Loft's 264 pages; 3 s between requests. Twin code shared in `src/cross_source.py`; the ETL runs any source in `etl.EXTRA_SOURCES` for the neighbourhoods under its key in the config. Pinheiros only for now, for both QuintoAndar and Loft.
+- **Dropped after probes:** VivaReal (same inventory as ZAP), Caixa CSV (bot-protected), Mercado Livre (1,623 listings in all of Brazil, needs a token), Netimóveis (Cloudflare challenge). Lopes works (JSON API) but its neighbourhood search spills into nearby ones: later.
+
+**Phase 3: app**
+- **#12:** right sale colours, free Carto map tiles (no Mapbox token in the app), "N anúncios", shareable `?cidade=&negocio=` links.
+- **#13–#17:** listing cards with photo, price and "N% abaixo da mediana do bairro"; every filter in the link; clicking a listing on the map shows its card; photos loaded without a referrer, cropped 3:2, cards under the map on phones.
+- **#18:** "Reportar problema" on each card. Reports go to `listing_reports`, the owner gets an email (Resend) with a one-time review link, and a confirmed report hides the listing for good.
+- **#23:** price outliers flagged once per city at the end of a run (`is_price_outlier`): log price per m² more than 3.5 MADs from the median of its neighbourhood, business type and unit family (the city's MAD for groups under 20), or no price. The app leaves them out. ZAP rentals without a monthly total add up rent, condo fee and IPTU instead of saving R$ 0. Map colours run over the city's 1st–99th percentile.
+
+### Open
+- **#26:** ZIP code ranges from ViaCEP (free, no key) instead of BrasilAberto, which refuses the free key (403) and does not accept the paid one (401). Estimated street numbers also fall on their ZIP's side of the street. After merging, delete the `BRASIL_ABERTO_API_KEY_FREE` secret.
+
+### Runs
+- **First full run** (48670741504): 1h15, 51k saved, 38k deactivated.
+- **Full run after #10** (48839843546, Dec 11): the first job was blocked by Cloudflare, the retry ran all 6 searches in 1h52, no 429, nothing cut off by the cap. Every SP row was rewritten once, after the hash changes.
+- **Pinheiros with QuintoAndar** (49070358947, Dec 13): 804 of 1,788 QuintoAndar sale apartments linked to a ZAP twin. Found the sale/rental id clash fixed in #23.
+- **SP apartments for sale, all 36 neighbourhoods** (49199230842, Dec 14): 55 min, green, retry skipped, no 429, nothing cut off. ZAP: 86,563 scraped, 40,179 saved, 7,658 written (19%), 1,960 deactivated, 43 parse failures (all our own checks). QuintoAndar Pinheiros: 1,815 saved, 443 written, 842 linked to ZAP. 67 SP sale outliers flagged. ZIP lookups were refused from the second minute (fixed by #26).
+- **Database** (Dec 11): `fact_listings` 249 MB, 207k rows (about 80k active).
 
 ### Known quirks, not fixed
-- Some listings are offered for both rent and sale under one `listing_id`, so whichever search runs last owns the row (43 moved from RJ rental to RJ sale).
-- About 25 listings a run fail our own sanity checks: more than 10 parking spaces, or over 1000 m².
+- ZAP listings offered for both rent and sale share one `listing_id`, so whichever search runs last owns the row.
+- About 25–50 listings a run fail our own checks: more than 10 parking spaces, usable area over total area, no price.
+- Agencies reuse ZAP ads for other homes. A reused ad is corrected only at the next weekly run.
+- Flats and penthouses are still searched for, but ZAP now labels them all `APARTMENT`.
+- `extract.get_neighborhoods_from_city_and_state` still uses the BrasilAberto paid key; it only runs for a search without a neighbourhood list (none now).
 
 ## Next
-1. **Show a run as successful when the retry succeeds** (small PR, `.github/workflows/daily_etl.yml` only):
-   - Give the scrape step in the `etl` job `id: scrape` and `continue-on-error: true`, so a blocked or failed search no longer fails that job.
-   - The `etl` job exports `failed: ${{ steps.scrape.outcome == 'failure' }}`. The failed-searches artifact uploads on `if: steps.scrape.outcome == 'failure'`.
-   - The `retry` job runs on `if: needs.etl.outputs.failed == 'true'`; its own failure still fails the run, and GitHub still emails then.
-   - Setup failures in the first job (checkout, Python, pip) still fail the run, because only the scrape step continues on error.
-   - In the same PR, refresh `docs/plan.md` from this plan.
-   - Check: `actionlint` if available, plus a YAML parse. Then the user runs one neighbourhood (e.g. Botafogo) to see a green run. A block only shows on a real run, so the next one that hits a block will show the retry path.
-   - **Duplicates that count bathrooms differently** (asked by the user, same PR): two agencies' ads of one Vila Mariana house (same street, number, 240 m², 3 bedrooms) said 1 and 3 bathrooms, so both passed. Bathrooms leave the duplicate key. Among active listings this merges about 4,600 more ads (1,500 of them shown), with a median price gap of 7% between the twins.
-   - **Check run after #11 merged (asked by the user: "run the workflow"):**
-     - Dispatch `daily_etl.yml` on master with `gh api -X POST repos/pedrorfig/buskasa/actions/workflows/daily_etl.yml/dispatches -f ref=master -f inputs[only]=sp-home-sale -f "inputs[neighborhoods]=Vila Mariana"`. If the token can't dispatch (403), tell the user to start it from the Actions tab with those two inputs.
-     - Wait for it with a background `until` loop on the run's status; no polling turns.
-     - Report the run's conclusion (green expected unless blocked), its `etl_runs` row (saved, written, deactivated), and the state of the two Rua Caravelas 487 ads: only the R$1,200,000 one should be active.
-2. **Next full run** (Monday's schedule or by hand): the first true steady-state check, now that every search has run once after #9 and #10.
-   - In `etl_runs`, `written` should be a small share of `saved`. If it isn't, find which columns change: keep a one-off copy of one neighbourhood's hashed columns, rerun it, compare column by column, then drop the copy (ask first, as it writes to production).
-   - `n_dead_tup` and size of `fact_listings`, plus the Supabase Disk IO graph (the user checks it in the dashboard).
-   - Run time stays well under 180 min; yesterday the retry took 1h52 for everything.
-3. **Then:**
-   - **Phase 2b, Dec 13 probes:** Caixa's CSV lists are bot-protected (HTTP 403 on GitHub runners; not worked around). Mercado Livre has only 1,623 real-estate listings in all of Brazil and its search needs a token: dropped. **QuintoAndar** answers without a login and adds real inventory: in Pinheiros, of 1,597 sale and 935 rental listings, 470–780 and 400–725 are not on ZAP (+12–20% and +21–38%).
-   - **QuintoAndar as a second source** (on the branch): `src/quintoandar.py`; `fact_listings.source` and `duplicate_of` (migration `20261214_listing_source.sql`). Each source deactivates only its own listings. Runs after ZAP for the neighbourhoods under `quintoandar:` in the config (Pinheiros first). A QuintoAndar listing with a ZAP twin is hidden while the twin is active, and the ZAP card links to it. The first Pinheiros run (1,785 listings) linked 81% of them to only 998 ZAP ads with the first rule (area and price ±5%, ≤300 m, several QuintoAndar listings allowed per ZAP ad), so the rule was tightened: same bedrooms, area ±2%, price ±3%, ≤150 m, one-to-one with the closest pairs first. The rerun (49070358947) linked 804 of 1,788 Pinheiros sale apartments one-to-one, 606 of them with the same area and price. It also showed that QuintoAndar gives a home offered for both sale and rent one id, so the rental pass took over 286 sale rows; rentals now get their own id (`qa-<id>-aluguel`).
-   - **Price outliers and map colours:** ZAP rentals without a monthly total were saved at R$ 0 and topped the best deals (19 in SP). They now add up rent, condo fee and IPTU, and a listing with no price fails to parse. The neighbourhood outlier filter on price per m² was 1.5 IQR around the quartiles, whose lower fence often fell below zero. It is replaced by a flag, `is_price_outlier`, set once per city at the end of each run (`transform.flag_price_outliers`): within neighbourhood, business type and unit family, a listing is an outlier when its log price per m² is more than 3.5 MADs from the median (the city's MAD for groups under 20 listings), or it has no price. The app leaves flagged listings out; nothing is deactivated, so the rule can be tuned without a new scrape. On Dec 14 data it flags 79 of about 76,000 active listings, all cheap ones. The step reads only indexes (`fact_listings_price_stats_idx`, which replaces the medians index, and a partial index on flagged rows). The map's colour scale runs over the city's 1st–99th percentile instead of min–max. Its failures are recorded in `etl_runs` (`<search>-quintoandar`) without failing the run. Rentals compare QuintoAndar's `totalCost`, like ZAP's monthly total.
-   - **Agency sites, Dec 14 probes:** Netimóveis is behind Cloudflare's challenge: dropped. **Loft** serves its search pages with the data as JSON (`__NEXT_DATA__`), 38 cards a page, up to 264 pages, with price and area filters. It groups every agency's ad of one home into a card: Pinheiros has 15,035 sale ads in 10,778 cards and 2,469 rental ads in 1,985 cards. In a sample, 39% of its Pinheiros cards were on ZAP by the twin rule. **Lopes** has a JSON search API, but its Pinheiros search also returns nearby neighbourhoods (55% in Pinheiros), and 29% of its listings were on ZAP. Loft first; Lopes later.
-   - **ZAP listings outside the searched neighbourhood** (user report, Dec 14): a ZAP search sometimes returns a listing labelled with another neighbourhood. It was saved under that label, so no search ever deactivated it, and alone in its neighbourhood it always counted as a deal (31 such listings active, 17 shown as deals; one, a reused ad, is now a 36 m² flat on ZAP). A ZAP search now keeps only its own neighbourhood's listings, saved under the search's spelling.
-   - **ZIP lookups moved to ViaCEP** (Dec 14): BrasilAberto refused the free key with HTTP 403, from the start of the Dec 14 SP run, and does not accept the paid one (401). Street numbers were estimated without the ZIP's range for the rest of that run. ViaCEP is free, needs no key, works from GitHub's runners and gives the same ranges ("de 612 a 1510 - lado par"). Estimated numbers now also fall on the ZIP's side of the street. The paid key is still read by `extract.get_neighborhoods_from_city_and_state`, only used for a search without a neighbourhood list (none now).
-   - **Loft as a third source** (on the branch): `src/loft.py`, runs after ZAP and QuintoAndar for the neighbourhoods under `loft:` in the config (Pinheiros first). One listing per card (`loft-<group key>`, `-aluguel` for rentals), priced at the group's cheapest ad: the asking price for sales, rent plus condo fee and IPTU for rentals. Sales are searched by price band, split in two while a band has more cards than Loft's 264 pages show; rentals are read whole and filtered after. Cards placed in another neighbourhood are left out. Requests are 3 s apart, retried on 429/5xx (Loft answers 502 at times), and stop on 403. A Loft home already held from ZAP or QuintoAndar is linked to it, with the same twin rule; the shared code moved to `src/cross_source.py`, and the ETL's second-source steps now take any source in `etl.EXTRA_SOURCES`. The card's second link names its portal.
-   - Also: the QuintoAndar notebook's session cookies (name, email and phone in an expired 2023 token) were stripped; they remain in older commits.
-   - ~~Phase 2b: VivaReal~~ **dropped** (probe, Dec 12): same `totalCount` as ZAP in 4 searches, and all but 6 of 2,396 source ids matched. It is the same inventory, so it adds nothing. Next source in order: Caixa CSV;
-   - Vila Mariana check after #11 (run 49003046206): green, retry skipped; only the R$1,200,000 Rua Caravelas 487 ad left active;
-   - Phase 3: app quick wins. **First PR done on the branch** (user's choice after VivaReal was dropped):
-     - sale map colours fixed (read `st.session_state.business_type`);
-     - map moved from `Scattermapbox` to `Scattermap` with free Carto tiles, so the app needs no Mapbox token (token removed from `.streamlit/config.toml`);
-     - listing count shown as "N anúncios", and an empty result says so instead of failing;
-     - `?cidade=sao-paulo&negocio=comprar` links skip the welcome dialog, and choosing there writes them to the address.
-     - Merged as PR #12.
-   - **Listing cards** (on the branch): the ETL stores the first photo (`photo_url`, migration `20261212_photo_url.sql`), filled in on existing rows without a full rewrite. Beside the map, the 30 best deals of the current filters, each with photo, price, "N% abaixo da mediana do bairro" (median over all active listings of the same kind in the neighbourhood), details and a link.
-     Merged as PR #13; full run 49028632473 started to fill in the photos.
-   - **All filters in the link** (on the branch): bairro, local, imovel, quartos, area_min/area_max, preco_max, m2_max, verde, movimento, reformado. A link opens with them applied; "Filtrar anúncios" writes them to the address. Only set filters apply, so listings with blank fields are no longer at risk of being hidden. Rentals' price slider now rounds up, so the dearest listing is no longer cut off.
-     Merged as PR #14.
-   - **Click a listing on the map to see its card** (on the branch): the clicked listing's card shows first, under "Selecionado no mapa", with a blue border; the other markers fade until the map is double-clicked. Merged as PR #15.
-   - **Photos:** loaded with `referrerpolicy="no-referrer"`, since ZAP's image server refuses requests from other sites (PR #16); cropped to a 3:2 frame, with the cards under the map on touch screens and windows under 1000px (PR #17).
-   - **Listing reports** (on the branch): a "Reportar problema" button on each card (fraud, wrong information, already sold or rented, other, plus a comment). Reports go to `listing_reports` (migration `20261213_listing_reports.sql`). The first pending report on a listing emails the owner through Resend, with a one-time review link (`?revisar=<code>`, stored only as a sha256). Confirming hides the listing from the app for good and clears the app's cache; the ETL never touches the table. At most 5 reports per visitor session. Secrets: `RESEND_API_KEY`, `REPORTS_EMAIL_TO` (and optionally `APP_URL`, `REPORTS_EMAIL_FROM`).
-   - Next: Phases 4–6 (login with seen/hidden and alerts, light and negotiation filters, natural-language filter);
-   - Phases 4–6.
+1. **Merge #26**, then run Pinheiros (all searches) to see the first Loft numbers in `etl_runs`: listings saved, twins with ZAP and QuintoAndar, run time (about 15 min of Loft pages for sales). Check the log has no "ZIP code lookups failed".
+2. **Next scheduled full run** (Mondays): the steady-state check. `written` should stay a small share of `saved`; watch `n_dead_tup`, table size and the Supabase Disk IO graph.
+3. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time, once the Pinheiros numbers look right. Then Lopes, restricted to listings in the searched neighbourhood.
+4. **Phases 4–6:** login with seen/hidden listings and alerts, light and negotiation filters, natural-language filter.
 
 ## Context
 Buskasa is a Streamlit app (`streamlit_app.py`, `src/app_classes.py`) that reads from Supabase Postgres. A weekly GitHub Actions ETL (`etl.py`, `src/classes.py`) fills the database. It scrapes ZAP Imóveis's `glue-api`, adds greenery data (Mapbox satellite + Overpass parks) and traffic data (Overpass bus routes), then keeps the cheapest quartile by R$/m².
@@ -178,7 +142,7 @@ Supporting work:
 - **Cross-source dedupe / record linkage:** match on rounded lat/lon + area ±3% + bedrooms + price ±5%, and skip estimated street numbers. `notebooks/record_linkage_tests splink.ipynb` already explores `splink` for this. Keep one canonical listing, linked to the URLs of all its sources. In the app, a listing found on several portals with different prices is also a negotiation signal.
 - **Per-source health:** an `etl_runs` row per source; a source returning 0 listings, or a parse failure rate above 20%, fails that matrix job.
 - **Terms of use:** scraping is a grey area in Brazil. Prefer official APIs/public data (Mercado Livre, Caixa), keep request rates low, store only listing facts plus a link back, never mirror photos, and honour takedown requests.
-- **Order:** VivaReal → Caixa CSV → QuintoAndar → Mercado Livre → OLX.
+- **Order:** VivaReal → Caixa CSV → QuintoAndar → Mercado Livre → OLX. *(Dec 14: VivaReal, Caixa, Mercado Livre and Netimóveis dropped; QuintoAndar and Loft added; Lopes next, OLX untried.)*
 
 ## Phase 3: Frontend: more professional, still free
 **Recommendation:** stay on Streamlit while Phases 0–2 land, then decide based on how far the UI needs to go.
