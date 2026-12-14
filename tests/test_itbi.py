@@ -246,8 +246,6 @@ def test_area_factor_is_the_median_ratio_of_matched_buildings(monkeypatch):
 @pytest.fixture
 def db():
     with database.db_manager.get_transaction() as conn:
-        conn.exec_driver_sql("DROP TABLE IF EXISTS ref_itbi_buildings, ref_itbi_stretches,"
-                             " ref_itbi_files, ref_itbi_area_factors")
         conn.exec_driver_sql(SCHEMA.read_text())
         for migration in MIGRATIONS:
             conn.exec_driver_sql(migration.read_text())

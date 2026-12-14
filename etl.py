@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 # Load credentials before src.database creates its engine on import
 load_dotenv()
 
-from src import extract, transform  # noqa: E402
+from src import extract, registry, transform  # noqa: E402
 from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood  # noqa: E402
 from src.loft import LoftItem, LoftNeighborhood  # noqa: E402
 from src.quintoandar import QuintoAndarItem, QuintoAndarNeighborhood  # noqa: E402
@@ -494,6 +494,13 @@ def main(argv=None):
         transform.group_green_density(city)
         transform.group_n_bus_lanes(city)
         transform.flag_price_outliers(city)
+    # How São Paulo's sale listings compare with the registered sales, for
+    # the negotiation filter. Not worth failing the run over
+    if registry.CITY in succeeded_cities:
+        try:
+            logger.info(f"Registry gaps: {registry.refresh_listing_gaps(db_manager)}")
+        except Exception:
+            logger.exception("Could not compare the listings with the registered sales")
     if succeeded_cities:
         transform.purge_inactive_listings()
 

@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
-from src import registry, reports
+from src import negotiation, registry, reports
 from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
 from src.unit_types import UNIT_TYPE_FAMILIES
@@ -31,6 +31,13 @@ GREEN_DENSITY_PARAMS = {
     "urbano": "Pouco Verde",
     "balanceado": "Moderadamente Verde",
     "arborizado": "Bastante Verde",
+}
+# Link word -> the lowest negotiation level shown
+NEGOTIATION_PARAMS = {"medio": negotiation.MEDIUM, "alto": negotiation.HIGH}
+NEGOTIATION_CHOICES = {
+    None: "Qualquer",
+    negotiation.MEDIUM: "Médio ou alto",
+    negotiation.HIGH: "Alto",
 }
 MOVEMENT_PARAMS = {
     "muito-calmo": "Muito Calmo",
@@ -102,10 +109,18 @@ def get_listings(business_type, city):
             -- looked up per listing
             twins AS (
                 SELECT DISTINCT ON (duplicate_of) duplicate_of, url AS twin_url,
-                    source AS twin_source
+                    source AS twin_source, price AS twin_price
                 FROM fact_listings
                 WHERE duplicate_of IS NOT NULL AND is_active
                 ORDER BY duplicate_of, price
+            ),
+            -- The highest price each listing was seen at, for those whose
+            -- price has changed (see the negotiation filter)
+            price_history AS (
+                SELECT listing_id, max(price) AS highest_price
+                FROM fact_listing_prices
+                GROUP BY listing_id
+                HAVING count(*) > 1
             )
             SELECT
                 l.listing_id, l.city, l.neighborhood, l.location_type, l.unit_type,
@@ -113,12 +128,16 @@ def get_listings(business_type, city):
                 l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
                 l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
                 l.street_address, l.street_number, l.street_number_is_estimated, l.zip_code,
-                m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source
+                m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source,
+                tw.twin_price, l.listing_date, l.first_seen_at, l.n_ads, l.highest_ad_price,
+                ph.highest_price, r.gap_pct AS registry_gap_pct, r.level AS registry_level
             FROM fact_listings l
             LEFT JOIN medians m
                 ON m.neighborhood = l.neighborhood
                 AND m.is_home = (l.unit_type = ANY(%(homes)s))
             LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
+            LEFT JOIN price_history ph ON ph.listing_id = l.listing_id
+            LEFT JOIN fact_listing_registry r ON r.listing_id = l.listing_id
             WHERE l.price_per_area_in_first_quartile = True
             AND l.is_active
             -- Ads without a price, or priced far from their neighbours,
@@ -152,6 +171,9 @@ def get_listings(business_type, city):
     listings["below_median_pct"] = (
         (1 - listings["price_per_area"] / listings["neighborhood_median_price_per_area"]) * 100
     ).round()
+
+    # How much room each seems to leave for negotiation
+    listings = listings.join(negotiation.assess(listings, business_type))
 
     logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
 
@@ -517,6 +539,32 @@ class App:
                     else:
                         is_remodeled_filter = True
 
+                    st.divider()
+                    st.markdown(
+                        "Potencial de negociação",
+                        help=(
+                            "Sinais de que o vendedor pode aceitar menos: tempo anunciado, "
+                            "preço que já baixou, o mesmo imóvel em vários anúncios com "
+                            "preços diferentes e, em São Paulo, pedido acima das vendas "
+                            "registradas no prédio ou no trecho da rua. Cada sinal soma "
+                            "pontos; o histórico de preços começou em dezembro de 2026."
+                        ),
+                    )
+                    negotiation_level = st.radio(
+                        "Potencial de negociação",
+                        options=list(NEGOTIATION_CHOICES),
+                        format_func=NEGOTIATION_CHOICES.get,
+                        index=list(NEGOTIATION_CHOICES).index(
+                            NEGOTIATION_PARAMS.get(st.query_params.get("negociacao"))
+                        ),
+                        horizontal=True,
+                        label_visibility="collapsed",
+                        key="negotiation_level",
+                    )
+                    if negotiation_level:
+                        link["negociacao"] = {v: k for k, v in NEGOTIATION_PARAMS.items()}[
+                            negotiation_level]
+
                 submit = st.form_submit_button("Filtrar anúncios", type="primary")
 
             # Filters apply on every run, so a link's filters show at once
@@ -553,6 +601,8 @@ class App:
                 keep &= data["n_nearby_bus_lanes_grouped"].isin(movement_intensity)
             keep &= unit_type_filter
             keep &= is_remodeled_filter
+            if negotiation_level:
+                keep &= data["negotiation_points"] >= negotiation.LEVEL_POINTS[negotiation_level]
             self.filtered_data = data.loc[keep]
             n_listings = len(self.filtered_data)
             st.caption(f"{n_listings:,} anúncio{'s' if n_listings != 1 else ''}".replace(",", "."))
@@ -769,6 +819,7 @@ class App:
                 f"{format_brl(listing['price_per_area'])}/m²",
             ]
             st.caption(" · ".join(details))
+            self.create_negotiation_badge(listing)
             if insight is not None:
                 self.create_registry_insight(insight)
             if isinstance(listing["url"], str):
@@ -781,6 +832,18 @@ class App:
                 )
             with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
                 self.create_report_form(listing)
+
+    def create_negotiation_badge(self, listing):
+        """The listing's negotiation potential, with its reasons"""
+        level = listing.get("negotiation_level")
+        if not isinstance(level, str):
+            return
+        st.badge(
+            f"Potencial de negociação {level.lower()}",
+            icon=":material/handshake:",
+            color="violet" if level == negotiation.HIGH else "blue",
+        )
+        st.caption(" · ".join(listing["negotiation_reasons"]))
 
     def create_registry_insight(self, insight):
         """The listing's building or stretch of street in the city's registered sales"""

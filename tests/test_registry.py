@@ -150,8 +150,6 @@ def test_rentals_keep_the_factor_for_the_stretch_median():
 @needs_db
 def test_fetch_reads_buildings_stretches_and_factors():
     with database.db_manager.get_transaction() as conn:
-        conn.exec_driver_sql("DROP TABLE IF EXISTS ref_itbi_buildings, ref_itbi_stretches,"
-                             " ref_itbi_files, ref_itbi_area_factors")
         conn.exec_driver_sql(SCHEMA.read_text())
         for migration in MIGRATIONS:
             conn.exec_driver_sql(migration.read_text())
@@ -189,3 +187,31 @@ def test_fetch_reads_buildings_stretches_and_factors():
     insight = registry.insights(rows, buildings, stretches, factors, True)
     assert insight["id0"].recent_sales[0]["price"] == 850000
     assert insight["id0"].gap_pct == 0
+
+
+def test_listing_gaps_keep_only_comparable_sales():
+    rows = listings({}, {"street_number_is_estimated": True, "neighborhood": "Moema"},
+                    {"unit_type": "HOME"})
+    gaps = registry.listing_gaps(rows, pd.DataFrame([building()]), pd.DataFrame([stretch()]),
+                                 FACTORS)
+    assert gaps == {"id0": ("building", 7, 20), "id1": ("stretch", 12, 14)}
+
+
+@needs_db
+def test_refresh_listing_gaps_writes_only_changes(monkeypatch):
+    fake = {"id0": ("building", 7, 20), "id1": ("stretch", 12, 14)}
+    monkeypatch.setattr(registry, "listing_gaps", lambda *args: dict(fake))
+    with database.db_manager.get_transaction() as conn:
+        conn.exec_driver_sql(SCHEMA.read_text())
+        for migration in MIGRATIONS:
+            conn.exec_driver_sql(migration.read_text())
+    database._reflect_table.cache_clear()
+    db = database.db_manager
+    assert registry.refresh_listing_gaps(db) == {"compared": 2, "written": 2, "deleted": 0}
+    assert registry.refresh_listing_gaps(db) == {"compared": 2, "written": 0, "deleted": 0}
+    fake.pop("id1")
+    fake["id0"] = ("building", 8, 18)
+    assert registry.refresh_listing_gaps(db) == {"compared": 1, "written": 1, "deleted": 1}
+    with db.get_connection() as conn:
+        rows = conn.execute(text("SELECT listing_id, gap_pct FROM fact_listing_registry")).all()
+    assert [tuple(r) for r in rows] == [("id0", 18)]

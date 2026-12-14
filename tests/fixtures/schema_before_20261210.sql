@@ -1,6 +1,8 @@
 -- The tables the ETL writes, as they were in production before
 -- migrations/20261210_reduce_disk_io.sql. Used by tests/test_database.py.
-drop table if exists fact_listings, fact_image_analysis, fact_traffic_analysis, dim_zip_code, etl_runs, listing_reports;
+drop table if exists fact_listings, fact_image_analysis, fact_traffic_analysis, dim_zip_code, etl_runs, listing_reports,
+    fact_listing_prices, fact_listing_registry, ref_itbi_buildings, ref_itbi_stretches, ref_itbi_files,
+    ref_itbi_area_factors;
 
 create table fact_listings (
     listing_id text primary key,

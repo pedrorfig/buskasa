@@ -151,7 +151,11 @@ def test_ads_counting_bathrooms_differently_are_duplicates(zap_page):
         dict(same_home, listing_id="c", bathrooms=1, price=1200000, total_area_m2=180),
     ])
     zap_page.zap_search.remove_duplicated_listings()
-    assert sorted(zap_page.zap_search.listings_to_add["listing_id"]) == ["b", "c"]
+    kept = zap_page.zap_search.listings_to_add.set_index("listing_id")
+    assert sorted(kept.index) == ["b", "c"]
+    # The kept ad knows the home had two, and what the dearer one asked
+    assert (kept.loc["b", "n_ads"], kept.loc["b", "highest_ad_price"]) == (2, 1325000)
+    assert kept.loc["c", "n_ads"] == 1 and pd.isna(kept.loc["c", "highest_ad_price"])
 
 
 def test_photo_url_is_the_first_image_at_card_size(listing, zap_page):

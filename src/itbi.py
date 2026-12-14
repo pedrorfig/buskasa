@@ -26,6 +26,7 @@ import requests
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from src import registry
 from src.database import _reflect_table, db_manager
 from src.street_names import STRETCH_NUMBERS, IGNORED_WORDS, street_key, words  # noqa: F401
 from src.unit_types import UNIT_TYPE_FAMILIES
@@ -498,7 +499,8 @@ def load(force=False, today=None, session=None, dry_run=False):
     if not changed and not force:
         logger.info(f"No ITBI file changed since the last load ({len(links)} files)")
         # The listings change every week: measure the factors again anyway
-        return {"files": len(links), "changed": 0, "area_factors": len(refresh_area_factors())}
+        return {"files": len(links), "changed": 0, "area_factors": len(refresh_area_factors()),
+                "listing_gaps": registry.refresh_listing_gaps(db_manager)}
 
     per_file, all_sales = {}, []
     for url in links:
@@ -547,7 +549,7 @@ def load(force=False, today=None, session=None, dry_run=False):
     n_factors = len(refresh_area_factors())
     done = {
         "files": len(links), "changed": len(changed), "sales": len(sales),
-        "area_factors": n_factors,
+        "area_factors": n_factors, "listing_gaps": registry.refresh_listing_gaps(db_manager),
         "buildings": len(building_rows), "buildings_written": b_written,
         "buildings_deleted": b_deleted, "stretches": len(stretch_rows),
         "stretches_written": s_written, "stretches_deleted": s_deleted,
