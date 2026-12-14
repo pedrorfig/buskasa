@@ -118,6 +118,19 @@ def test_tolerates_misspelt_or_missing_details():
         itbi.find_columns([h for h in HEADERS if "Valor de Transação" not in h])
 
 
+def test_reads_a_sheet_without_headers_with_another_sheets():
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        # January starts straight with data, as in the 2024 file
+        pd.DataFrame([row(number=1), row(number=2), row(number=3)]).to_excel(
+            writer, sheet_name="JAN-2024", index=False, header=False)
+        pd.DataFrame([row(number=4)], columns=HEADERS).to_excel(
+            writer, sheet_name="FEV-2024", index=False)
+    rows = itbi.read_sales(buffer.getvalue(), 2024)
+    # The first row went to the headers: the two after it are read
+    assert sorted(rows.number) == [2, 3, 4]
+
+
 def test_reads_month_sheets_from_the_first_year():
     content = spreadsheet({"DEZ-2023": [row()], "JAN-2025": [row(), row(number=10)],
                            "FEV-2025": [row()]})

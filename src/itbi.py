@@ -185,12 +185,29 @@ def read_sales(content, first_year):
         sheets = pd.read_excel(io.BytesIO(content), sheet_name=None, engine="calamine")
     except ImportError:
         sheets = pd.read_excel(io.BytesIO(content), sheet_name=None)
+    sheets = {name: sheet for name, sheet in sheets.items()
+              if (month := sheet_month(name)) is not None and month[0] >= first_year}
+    # Headers of a sheet that has them, for one that starts straight with
+    # data (JAN-2024 does): its columns are in the same order
+    headers = None
+    for sheet in sheets.values():
+        try:
+            find_columns(sheet.columns)
+        except ValueError:
+            continue
+        headers = list(sheet.columns)
+        break
     frames = []
     for name, sheet in sheets.items():
-        month = sheet_month(name)
-        if month is None or month[0] < first_year:
-            continue
-        columns = find_columns(sheet.columns)
+        try:
+            columns = find_columns(sheet.columns)
+        except ValueError:
+            if headers is None or len(sheet.columns) > len(headers):
+                raise
+            # Its first row was read as headers, and mangled: it is lost
+            logger.warning(f"Sheet {name} has no headers: reading it with another sheet's")
+            sheet = sheet.set_axis(headers[:len(sheet.columns)], axis=1)
+            columns = find_columns(sheet.columns)
         frame = sheet[list(columns)].rename(columns=columns)
         for column in OPTIONAL_COLUMNS - set(frame.columns):
             frame[column] = None
