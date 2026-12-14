@@ -130,8 +130,21 @@ def test_card_words():
     assert registry.gap_badge(insight) == (
         "Pedido 12% abaixo das vendas registradas do prédio", "green")
     stretch_insight = found(listings({"street_number_is_estimated": True}), [], [stretch()])["id0"]
-    assert registry.summary_line(stretch_insight).startswith(
-        "12 vendas registradas neste trecho da rua (4 prédios ou casas)")
+    # On a stretch, homes differ in size: the median per m², in the ad's
+    # terms (7,000 per built m² × Campo Belo's 1.25)
+    assert registry.summary_line(stretch_insight) == (
+        "12 vendas registradas neste trecho da rua (4 prédios ou casas) desde fev/2024"
+        " · mediana R$ 8.750/m²")
+    # Without a factor, per built m², said so
+    no_factor = found(listings({"street_number_is_estimated": True}), [], [stretch()],
+                      factors=FACTORS.iloc[0:0])["id0"]
+    assert registry.summary_line(no_factor).endswith("mediana R$ 7.000/m² construído")
+
+
+def test_rentals_keep_the_factor_for_the_stretch_median():
+    rental = found(listings({"street_number_is_estimated": True}), [], [stretch()],
+                   is_sale=False)["id0"]
+    assert rental.gap_pct is None and rental.factor == 1.25
 
 
 @needs_db
