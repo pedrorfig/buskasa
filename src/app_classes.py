@@ -10,6 +10,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from src import reports
+from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
 from src.unit_types import UNIT_TYPE_FAMILIES
 
@@ -96,11 +97,12 @@ def get_listings(business_type, city):
                 AND duplicate_of IS NULL
                 GROUP BY 1, 2
             ),
-            -- The same home on QuintoAndar, for a second link on the card.
+            -- The same home on another portal, for a second link on the card.
             -- Read once from the few rows with a twin (a partial index), not
             -- looked up per listing
             twins AS (
-                SELECT DISTINCT ON (duplicate_of) duplicate_of, url AS twin_url
+                SELECT DISTINCT ON (duplicate_of) duplicate_of, url AS twin_url,
+                    source AS twin_source
                 FROM fact_listings
                 WHERE duplicate_of IS NOT NULL AND is_active
                 ORDER BY duplicate_of, price
@@ -110,7 +112,7 @@ def get_listings(business_type, city):
                 l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
                 l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
                 l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
-                m.neighborhood_median_price_per_area, tw.twin_url
+                m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source
             FROM fact_listings l
             LEFT JOIN medians m
                 ON m.neighborhood = l.neighborhood
@@ -124,7 +126,7 @@ def get_listings(business_type, city):
             AND NOT l.is_price_outlier
             AND l.business_type = %(business_type)s
             AND l.city = %(city)s
-            -- A QuintoAndar listing also on ZAP shows as the ZAP one,
+            -- A listing also held from another portal shows as that one,
             -- while that one is online
             AND NOT EXISTS (
                 SELECT 1 FROM fact_listings d
@@ -741,11 +743,12 @@ class App:
             ]
             st.caption(" · ".join(details))
             if isinstance(listing["url"], str):
-                portal = "QuintoAndar" if listing["source"] == "quintoandar" else "ZAP"
+                portal = PORTAL_NAMES.get(listing["source"], "ZAP")
                 st.link_button(f"Ver no {portal}", listing["url"], use_container_width=True)
             if isinstance(listing["twin_url"], str):
+                twin_portal = PORTAL_NAMES.get(listing["twin_source"], "outro portal")
                 st.link_button(
-                    "Também no QuintoAndar", listing["twin_url"], use_container_width=True
+                    f"Também no {twin_portal}", listing["twin_url"], use_container_width=True
                 )
             with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
                 self.create_report_form(listing)

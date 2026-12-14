@@ -20,6 +20,11 @@ quintoandar:
   neighborhoods:
     - Pinheiros
 
+# Neighbourhoods also searched on Loft, after ZAP and QuintoAndar, likewise
+loft:
+  neighborhoods:
+    - Pinheiros
+
 neighborhood_lists:
   sao_paulo: &sao_paulo
     - Ipiranga
