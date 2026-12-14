@@ -204,13 +204,50 @@ def test_sums_up_buildings_and_stretches():
     assert stretch[20]["n_sales"] == 1
 
 
+def test_standard_keeps_the_grade():
+    assert itbi.standard("RESIDENCIAL VERTICAL", 22) == "Residencial vertical, padrão B"
+    assert itbi.standard("RESIDENCIAL HORIZONTAL", "14") == "Residencial horizontal, padrão D"
+    assert itbi.standard("RESIDENCIAL VERTICAL", None) == "Residencial vertical"
+    assert itbi.standard(None, None) is None
+
+
+def test_stretches_are_split_by_unit_family():
+    sales = itbi.home_sales(rows_of(
+        row(number=3834), row(number=3900, use="RESIDÊNCIA"),
+    ), date(2024, 1, 1))
+    stretch = {(s["stretch"], s["unit_type"]): s for s in itbi.stretches(sales)}
+    assert set(stretch) == {(19, "APARTMENT"), (19, "HOME")}
+
+
+def test_area_factor_is_the_median_ratio_of_matched_buildings(monkeypatch):
+    monkeypatch.setattr(itbi, "MIN_FACTOR_BUILDINGS", 2)
+    listings = pd.DataFrame({
+        "neighborhood": ["Moema", "Moema", "Moema", "Pinheiros"],
+        "unit_type": ["APARTMENT", "FLAT", "APARTMENT", "APARTMENT"],
+        "street_address": ["Avenida Vereador José Diniz", "Rua Bahia", "Rua Tabapuã", "Rua Lisboa"],
+        "street_number": ["10", "20", "30", "40"],
+        "total_area_m2": [100, 50, 100, 10],
+    })
+    buildings = pd.DataFrame({
+        "street_key": ["JOSE DINIZ", "BAHIA", "TABAPUA", "LISBOA"],
+        "street_number": [10, 20, 30, 40],
+        "unit_type": ["APARTMENT"] * 4,
+        # ratios 1.5, 1.4, 1.6 and 9 (out of range, dropped)
+        "median_built_area": [150, 70, 160, 90],
+    })
+    rows = {(r["neighborhood"], r["unit_type"]): r for r in itbi.area_factors(listings, buildings)}
+    assert rows[("", "APARTMENT")]["factor"] == 1.5
+    assert rows[("Moema", "APARTMENT")]["n_buildings"] == 3
+    assert ("Pinheiros", "APARTMENT") not in rows
+
+
 # ---- Against the database -------------------------------------------------------
 
 @pytest.fixture
 def db():
     with database.db_manager.get_transaction() as conn:
         conn.exec_driver_sql("DROP TABLE IF EXISTS ref_itbi_buildings, ref_itbi_stretches,"
-                             " ref_itbi_files")
+                             " ref_itbi_files, ref_itbi_area_factors")
         conn.exec_driver_sql(SCHEMA.read_text())
         for migration in MIGRATIONS:
             conn.exec_driver_sql(migration.read_text())

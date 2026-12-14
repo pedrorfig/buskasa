@@ -27,6 +27,8 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.database import _reflect_table, db_manager
+from src.street_names import STRETCH_NUMBERS, IGNORED_WORDS, street_key, words  # noqa: F401
+from src.unit_types import UNIT_TYPE_FAMILIES
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,6 @@ PAGE = "https://prefeitura.sp.gov.br/web/fazenda/w/acesso_a_informacao/31501"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; Buskasa/1.0; +https://github.com/pedrorfig/buskasa)"}
 # Sales from the start of this many calendar years ago, this one included
 YEARS = 3
-STRETCH_NUMBERS = 200
 RECENT_SALES = 5
 # Fewer home sales than this means the files changed format: nothing is saved,
 # rather than wipe the summaries (about 50,000 a year are expected)
@@ -60,56 +61,14 @@ COLUMNS = {
     "use": "descrição do uso",
     # One sheet of 2026 spells it "Descrição do pardão"
     "standard": "descrição do pa",
+    # The IPTU standard's code: type in the tens, grade in the units (22 is
+    # vertical residential, grade B)
+    "standard_code": "padr",
     "year_built": "acc",
 }
 
 # Details a sheet can go without
-OPTIONAL_COLUMNS = {"standard", "year_built"}
-
-# Street types, titles and joining words, left out of a street's key so that
-# "AV VER JOSE DINIZ" and "Avenida Vereador José Diniz" match
-IGNORED_WORDS = {
-    # Types
-    "R", "RUA", "AV", "AVENIDA", "AL", "ALAMEDA", "PC", "PCA", "PRACA", "TV", "TRAV", "TRAVESSA",
-    "EST", "ESTRADA", "LGO", "LG", "LARGO", "VD", "VIADUTO", "PQ", "PARQUE", "VL", "VILA",
-    "ROD", "RODOVIA", "PSG", "PASSAGEM", "VIELA", "ESC", "ESCADARIA", "PTE", "PONTE",
-    "PRQ", "JD", "JARDIM", "BC", "BECO", "LAD", "LADEIRA", "PAT", "PATIO", "CJ", "CONJUNTO",
-    # Titles
-    "DR", "DRA", "DOUTOR", "DOUTORA", "PROF", "PROFA", "PROFESSOR", "PROFESSORA",
-    "GEN", "GENERAL", "CEL", "CORONEL", "DES", "DESEMBARGADOR", "ENG", "ENGENHEIRO",
-    "MAL", "MARECHAL", "PRES", "PRESIDENTE", "SEN", "SENADOR", "DEP", "DEPUTADO",
-    "VER", "VEREADOR", "BRIG", "BRIGADEIRO", "CAP", "CAPITAO", "MIN", "MINISTRO",
-    "MAJ", "MAJOR", "TEN", "TENENTE", "SGT", "SARGENTO", "ALM", "ALMIRANTE", "CMTE",
-    "COMANDANTE", "CONS", "CONSELHEIRO", "COM", "COMENDADOR", "PE", "PADRE", "FR", "FREI",
-    "MONS", "MONSENHOR", "ARQ", "ARQUITETO", "JORN", "JORNALISTA", "EMB", "EMBAIXADOR",
-    "BAR", "BARAO", "BARONESA", "VISC", "VISCONDE", "VISCONDESSA", "CDE", "CONDE",
-    "CDSSA", "CONDESSA", "MQ", "MARQUES", "MARQUESA", "GOV", "GOVERNADOR", "PREF",
-    "PREFEITO", "MTO", "MAESTRO", "IRMA", "IRMAO", "D", "DOM", "DONA", "SR", "SRA",
-    "STA", "SANTA", "STO", "SANTO", "S", "SAO", "N", "NS", "NOSSA", "SENHORA",
-    # Joining words
-    "DE", "DA", "DO", "DAS", "DOS", "E", "A", "O",
-}
-
-
-# ---- Names --------------------------------------------------------------------
-
-def words(name):
-    """Upper case words without accents or punctuation"""
-    name = unicodedata.normalize("NFKD", str(name or "").upper())
-    name = "".join(c for c in name if not unicodedata.combining(c))
-    return re.sub(r"[^A-Z0-9]+", " ", name).split()
-
-
-def street_key(name):
-    """
-    A street's name reduced to the words that tell it apart, the same for
-    the city's abbreviations and the ads' full names:
-    "AV VER JOSE DINIZ" -> "JOSE DINIZ" <- "Avenida Vereador José Diniz"
-    """
-    kept = [w for w in words(name) if w not in IGNORED_WORDS]
-    # A street named only by ignored words ("Rua Dona Ana" is fine, "Praça
-    # da Sé" keeps "SE") keeps them all rather than collapse to nothing
-    return " ".join(kept) or " ".join(words(name))
+OPTIONAL_COLUMNS = {"standard", "standard_code", "year_built"}
 
 
 # ---- Files ----------------------------------------------------------------------
@@ -170,6 +129,8 @@ def find_columns(headers):
         matches = [h for h, low in lowered.items() if piece in low]
         if column == "built_area":
             matches = [h for h in matches if "terreno" not in lowered[h]]
+        elif column == "standard_code":
+            matches = [h for h in matches if lowered[h].startswith("padr")]
         elif column == "year_built":
             matches = [h for h in matches if lowered[h].startswith("acc")]
         if matches:
@@ -243,6 +204,19 @@ def to_date(value):
     return pd.to_datetime(str(value).strip(), dayfirst=True, errors="coerce")
 
 
+def standard(description, code):
+    """
+    "Residencial vertical, padrão B" from the IPTU standard's description
+    and code; the city grades buildings from A, the simplest, up
+    """
+    description = " ".join(str(description).split()).capitalize() if pd.notna(description) else ""
+    code = to_number(code)
+    grade = int(code) % 10 if pd.notna(code) else 0
+    if description and 1 <= grade <= 6:
+        return f"{description}, padrão {'ABCDEF'[grade - 1]}"
+    return description or None
+
+
 def unit_type(use):
     """APARTMENT, HOME, or None for anything that is not a home"""
     use = " ".join(words(use))
@@ -275,7 +249,7 @@ def home_sales(rows, first_date):
         "share": rows["share"].map(to_number),
         "built_area": rows["built_area"].map(to_number),
         "year_built": pd.to_numeric(rows["year_built"].map(to_number), errors="coerce"),
-        "standard": rows["standard"].where(rows["standard"].notna(), None),
+        "standard": [standard(d, c) for d, c in zip(rows["standard"], rows["standard_code"])],
     })
     price_per_area = sales.price / sales.built_area
     keep = (
@@ -296,7 +270,6 @@ def home_sales(rows, first_date):
         lambda z: f"{int(z):08d}" if pd.notna(z) and z > 0 else None)
     this_year = date.today().year
     sales["year_built"] = sales.year_built.where(sales.year_built.between(1850, this_year))
-    sales["standard"] = sales.standard.map(lambda s: str(s).strip() if s is not None else None)
     return sales.drop(columns=["is_sale", "reference", "share"]).reset_index(drop=True)
 
 
@@ -356,14 +329,88 @@ def buildings(sales):
 
 
 def stretches(sales):
-    """One row per stretch of STRETCH_NUMBERS street numbers"""
+    """
+    One row per stretch of STRETCH_NUMBERS street numbers and unit family:
+    houses and flats on the same stretch sell for very different prices per m²
+    """
     sales = sales.assign(stretch=sales.street_number // STRETCH_NUMBERS)
-    keys = ["street_key", "stretch"]
+    keys = ["street_key", "stretch", "unit_type"]
     stats = summaries(sales, keys)
     stats["n_buildings"] = sales.groupby(keys).street_number.nunique()
     rows = records(stats.reset_index())
     for row in rows:
         row["city"] = CITY
+    return rows
+
+
+# ---- Area factors ---------------------------------------------------------------
+
+# Buildings needed to measure a neighbourhood's factor; fewer use the city's
+MIN_FACTOR_BUILDINGS = 15
+# Ratios outside this range are mismatched buildings, not a unit's common areas
+FACTOR_RANGE = (0.8, 3.0)
+
+
+def area_factors(listings, building_rows):
+    """
+    The built-area factor per neighbourhood and unit family, and the city's.
+
+    Args:
+        listings (pd.DataFrame): Active listings with a real street number:
+            neighborhood, unit_type, street_address, street_number, total_area_m2
+        building_rows (pd.DataFrame): street_key, street_number, unit_type,
+            median_built_area
+    """
+    family = {t: f for f, types in UNIT_TYPE_FAMILIES.items() for t in types}
+    listings = listings.assign(
+        family=listings.unit_type.map(family),
+        street_key=listings.street_address.map(street_key),
+        street_number=pd.to_numeric(listings.street_number, errors="coerce"),
+    ).dropna(subset=["family", "street_number"])
+    per_building = (listings.groupby(["street_key", "street_number", "family"])
+                    .agg(neighborhood=("neighborhood", "first"), area=("total_area_m2", "median"))
+                    .reset_index())
+    matched = per_building.merge(
+        building_rows, left_on=["street_key", "street_number", "family"],
+        right_on=["street_key", "street_number", "unit_type"])
+    matched["ratio"] = matched.median_built_area / matched.area
+    matched = matched[matched.ratio.between(*FACTOR_RANGE)]
+    rows = []
+    for unit, group in matched.groupby("family"):
+        if len(group) >= MIN_FACTOR_BUILDINGS:
+            rows.append({"neighborhood": "", "unit_type": unit,
+                         "factor": round(float(group.ratio.median()), 3), "n_buildings": len(group)})
+        for neighborhood, local in group.groupby("neighborhood"):
+            if len(local) >= MIN_FACTOR_BUILDINGS:
+                rows.append({"neighborhood": neighborhood, "unit_type": unit,
+                             "factor": round(float(local.ratio.median()), 3),
+                             "n_buildings": len(local)})
+    return rows
+
+
+def refresh_area_factors():
+    """Measure the factors on the current listings and buildings, and replace them"""
+    with db_manager.get_connection() as conn:
+        listings = pd.read_sql(text("""
+            SELECT neighborhood, unit_type, street_address, street_number, total_area_m2
+            FROM fact_listings
+            WHERE is_active AND city = :city AND street_number_is_estimated = false
+            AND total_area_m2 > 0
+        """), conn, params={"city": CITY})
+        building_rows = pd.read_sql(text("""
+            SELECT street_key, street_number, unit_type, median_built_area
+            FROM ref_itbi_buildings WHERE city = :city
+        """), conn, params={"city": CITY})
+    rows = area_factors(listings, building_rows)
+    with db_manager.get_transaction() as conn:
+        conn.execute(text("DELETE FROM ref_itbi_area_factors WHERE city = :city"), {"city": CITY})
+        if rows:
+            conn.execute(text("""
+                INSERT INTO ref_itbi_area_factors (city, neighborhood, unit_type, factor, n_buildings)
+                VALUES (:city, :neighborhood, :unit_type, :factor, :n_buildings)
+            """), [{"city": CITY, **row} for row in rows])
+    city = {r["unit_type"]: r["factor"] for r in rows if r["neighborhood"] == ""}
+    logger.info(f"Area factors: {len(rows)} rows; city {city}")
     return rows
 
 
@@ -404,7 +451,8 @@ def save(conn, table_name, rows, key):
             conn.execute(statement.values(changed[start:start + 1000]))
     gone = set(stored) - {tuple(row[k] for k in other) for row in rows}
     if gone:
-        types = {"street_key": "text", "street_number": "integer", "stretch": "integer"}
+        types = {"street_key": "text", "street_number": "integer", "stretch": "integer",
+                 "unit_type": "text"}
         conn.execute(
             text(f"""
                 DELETE FROM {table_name} t
@@ -449,7 +497,8 @@ def load(force=False, today=None, session=None, dry_run=False):
     changed = [url for url in links if known.get(url) != versions[url]]
     if not changed and not force:
         logger.info(f"No ITBI file changed since the last load ({len(links)} files)")
-        return {"files": len(links), "changed": 0}
+        # The listings change every week: measure the factors again anyway
+        return {"files": len(links), "changed": 0, "area_factors": len(refresh_area_factors())}
 
     per_file, all_sales = {}, []
     for url in links:
@@ -484,7 +533,7 @@ def load(force=False, today=None, session=None, dry_run=False):
         b_written, b_deleted = save(conn, "ref_itbi_buildings", building_rows,
                                     ["city", "street_key", "street_number"])
         s_written, s_deleted = save(conn, "ref_itbi_stretches", stretch_rows,
-                                    ["city", "street_key", "stretch"])
+                                    ["city", "street_key", "stretch", "unit_type"])
         conn.execute(text("DELETE FROM ref_itbi_files WHERE NOT (url = ANY(:urls))"),
                      {"urls": links})
         for url in links:
@@ -495,8 +544,10 @@ def load(force=False, today=None, session=None, dry_run=False):
                     last_modified = EXCLUDED.last_modified, etag = EXCLUDED.etag,
                     n_sales = EXCLUDED.n_sales, loaded_at = now()
             """), {"url": url, **versions[url], "n_sales": per_file[url]})
+    n_factors = len(refresh_area_factors())
     done = {
         "files": len(links), "changed": len(changed), "sales": len(sales),
+        "area_factors": n_factors,
         "buildings": len(building_rows), "buildings_written": b_written,
         "buildings_deleted": b_deleted, "stretches": len(stretch_rows),
         "stretches_written": s_written, "stretches_deleted": s_deleted,
