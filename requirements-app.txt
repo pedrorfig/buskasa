@@ -6,3 +6,5 @@ psycopg2-binary==2.9.10
 python-dotenv==1.1.0
 SQLAlchemy==2.0.40
 streamlit==1.44.1
+# Sign in with Google (st.login)
+Authlib==1.9.11
