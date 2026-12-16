@@ -229,3 +229,60 @@ def recent_sales_lines(insight):
         f"{sale['built_area']:.0f} m² construídos"
         for sale in insight.recent_sales
     ]
+
+
+# ---- Stored for the negotiation filter -------------------------------------------
+
+def listing_gaps(listings, buildings, stretches, factors):
+    """
+    {listing id: (level, n_sales, gap_pct)} for the sale listings the
+    registry can compare
+    """
+    return {
+        listing_id: (insight.level, insight.n_sales, int(insight.gap_pct))
+        for listing_id, insight in insights(listings, buildings, stretches, factors, True).items()
+        if insight.gap_pct is not None
+    }
+
+
+def refresh_listing_gaps(db):
+    """
+    Compare every active São Paulo sale listing with the registered sales
+    and keep fact_listing_registry in step: only new and changed rows are
+    written, and listings no longer comparable are removed.
+
+    Args:
+        db: The database manager (src.database.db_manager)
+
+    Returns:
+        dict: Counts of compared, written and deleted rows
+    """
+    with db.get_connection() as conn:
+        listings = pd.read_sql(text("""
+            SELECT listing_id, neighborhood, unit_type, price_per_area, street_address,
+                street_number, street_number_is_estimated, zip_code
+            FROM fact_listings
+            WHERE is_active AND city = :city AND business_type = 'SALE' AND price_per_area > 0
+        """), conn, params={"city": CITY}, index_col="listing_id")
+        stored = {row.listing_id: (row.level, row.n_sales, row.gap_pct) for row in conn.execute(
+            text("SELECT listing_id, level, n_sales, gap_pct FROM fact_listing_registry"))}
+        buildings, stretches, factors = fetch(conn, listing_keys(listings))
+    gaps = listing_gaps(listings, buildings, stretches, factors)
+    changed = [
+        {"listing_id": listing_id, "level": level, "n_sales": n_sales, "gap_pct": gap}
+        for listing_id, (level, n_sales, gap) in gaps.items()
+        if stored.get(listing_id) != (level, n_sales, gap)
+    ]
+    gone = [listing_id for listing_id in stored if listing_id not in gaps]
+    with db.get_transaction() as conn:
+        if changed:
+            conn.execute(text("""
+                INSERT INTO fact_listing_registry (listing_id, level, n_sales, gap_pct)
+                VALUES (:listing_id, :level, :n_sales, :gap_pct)
+                ON CONFLICT (listing_id) DO UPDATE SET level = EXCLUDED.level,
+                    n_sales = EXCLUDED.n_sales, gap_pct = EXCLUDED.gap_pct, updated_at = now()
+            """), changed)
+        if gone:
+            conn.execute(text("DELETE FROM fact_listing_registry WHERE listing_id = ANY(:ids)"),
+                         {"ids": gone})
+    return {"compared": len(gaps), "written": len(changed), "deleted": len(gone)}

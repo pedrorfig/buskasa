@@ -194,7 +194,7 @@ def _to_db_value(value):
         value = value.item()
     if isinstance(value, float) and math.isnan(value):
         return None
-    if value is pd.NaT:
+    if value is pd.NaT or value is pd.NA:
         return None
     return value
 
@@ -232,7 +232,8 @@ def _reflect_table(name: str) -> Table:
     return Table(name, MetaData(), autoload_with=db_manager.get_engine())
 
 
-def upsert_listings(conn, records: list, update_columns: list, backfill_columns=()) -> int:
+def upsert_listings(conn, records: list, update_columns: list, backfill_columns=(),
+                    compared_columns=()) -> int:
     """
     Insert listings, or update the existing row when its content changed.
 
@@ -247,6 +248,8 @@ def upsert_listings(conn, records: list, update_columns: list, backfill_columns=
         backfill_columns (list): Columns outside the hash, also written when
             the row has none yet: adding one then fills old rows once,
             without rewriting rows that already have it
+        compared_columns (list): Columns outside the hash, written whenever
+            they differ from the stored value
 
     Returns:
         int: Number of rows inserted or updated
@@ -265,6 +268,9 @@ def upsert_listings(conn, records: list, update_columns: list, backfill_columns=
     for column in backfill_columns:
         set_[column] = statement.excluded[column]
         where = where | (table.c[column].is_(None) & statement.excluded[column].is_not(None))
+    for column in compared_columns:
+        set_[column] = statement.excluded[column]
+        where = where | table.c[column].is_distinct_from(statement.excluded[column])
     statement = statement.on_conflict_do_update(
         index_elements=["listing_id"],
         set_=set_,

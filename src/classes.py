@@ -79,6 +79,10 @@ VOLATILE_LISTING_COLUMNS = (
 # so adding one does not rewrite every listing: the photo for the app's cards
 BACKFILLED_LISTING_COLUMNS = ("photo_url",)
 
+# Columns outside the hash, written whenever they differ from the stored
+# value: added later, so hashing them would have rewritten every row
+COMPARED_LISTING_COLUMNS = ("n_ads", "highest_ad_price")
+
 # ZAP sends photo URLs as templates; this fills them in at card size
 PHOTO_TEMPLATE_VALUES = {
     "{action}": "crop",
@@ -438,24 +442,23 @@ class ZapNeighborhood:
             number_key = listings["street_number"].where(
                 ~listings["street_number_is_estimated"].fillna(False).astype(bool)
             )
-            deduplucated_listings = (
+            # Bathrooms are left out: agencies count them differently for
+            # the same home (one ad says 1, another 3)
+            home = ["bedrooms", "total_area_m2", "street_address", "_number_key", "floor"]
+            ordered = (
                 listings.assign(_number_key=number_key)
                 # Cheapest first; among equal prices the lowest id, so the
                 # same ad is kept every run whatever order ZAP returns them in
                 .sort_values(["price", "listing_id"], kind="stable")
-                # Bathrooms are left out: agencies count them differently
-                # for the same home (one ad says 1, another 3)
-                .drop_duplicates(
-                    subset=[
-                        "bedrooms",
-                        "total_area_m2",
-                        "street_address",
-                        "_number_key",
-                        "floor",
-                    ],
-                    keep="first",
-                )
-                .drop(columns="_number_key")
+            )
+            # How many ads the home has, and the dearest one's price: several
+            # agencies at different prices are room to negotiate
+            ads = ordered.groupby(home, dropna=False)["price"]
+            ordered["n_ads"] = ads.transform("size").astype(int)
+            highest = ads.transform("max")
+            ordered["highest_ad_price"] = highest.where(ordered["n_ads"] > 1).round().astype("Int64")
+            deduplucated_listings = (
+                ordered.drop_duplicates(subset=home, keep="first").drop(columns="_number_key")
             )
             self.listings_to_add = deduplucated_listings
             logger.info(
@@ -606,13 +609,14 @@ class ZapNeighborhood:
         hashed_columns = [
             column for column in self.listings_to_add.columns
             if column not in ("listing_id", *VOLATILE_LISTING_COLUMNS,
-                              *BACKFILLED_LISTING_COLUMNS)
+                              *BACKFILLED_LISTING_COLUMNS, *COMPARED_LISTING_COLUMNS)
         ]
         for record in records:
             record["content_hash"] = content_hash(record, hashed_columns)
         backfilled = [c for c in BACKFILLED_LISTING_COLUMNS if c in self.listings_to_add.columns]
+        compared = [c for c in COMPARED_LISTING_COLUMNS if c in self.listings_to_add.columns]
         with self._db_manager.get_transaction() as conn:
-            written = upsert_listings(conn, records, hashed_columns, backfilled)
+            written = upsert_listings(conn, records, hashed_columns, backfilled, compared)
         self.n_saved, self.n_written = len(records), written
         logger.info(
             f"Saved {len(records)} listings to the DB: {written} new or changed, "

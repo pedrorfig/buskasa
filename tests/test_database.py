@@ -315,3 +315,33 @@ def test_photo_is_filled_in_without_rewriting_unchanged_rows(listing, zap_page, 
     other_photo.photo_url = "https://example.com/other.jpg"
     save(zap_page, [other_photo, parse(listing, zap_page, "B")])
     assert written_count(caplog) == 0
+
+
+def test_price_changes_are_recorded_and_ads_counted_without_a_rewrite(listing, zap_page, caplog):
+    caplog.set_level("INFO")
+    save(zap_page, [parse(listing, zap_page, "A"), parse(listing, zap_page, "B")])
+    prices = query("select listing_id, price from fact_listing_prices order by listing_id")
+    assert [p["listing_id"] for p in prices] == ["A", "B"]
+
+    # Seen again unchanged: no new price, nothing written
+    save(zap_page, [parse(listing, zap_page, "A"), parse(listing, zap_page, "B")])
+    assert len(query("select * from fact_listing_prices")) == 2
+
+    # B's price comes down: one more price for B
+    cheaper = parse(listing, zap_page, "B")
+    cheaper.price = 5000
+    save(zap_page, [parse(listing, zap_page, "A"), cheaper])
+    history = query("select price from fact_listing_prices where listing_id = 'B' order by seen_at")
+    assert [p["price"] for p in history][-1] == 5000 and len(history) == 2
+
+    # A turns out to have a second, dearer ad: only A is written
+    neighborhood = zap_page.zap_search
+    neighborhood.listings_to_add = transform.convert_to_dataframe(
+        [parse(listing, zap_page, "A"), cheaper])
+    neighborhood.calculate_price_per_area_first_quartile()
+    neighborhood.listings_to_add["n_ads"] = [2, 1]
+    neighborhood.listings_to_add["highest_ad_price"] = pd.array([9_000_000, None], dtype="Int64")
+    neighborhood.save_listings_to_db()
+    assert written_count(caplog) == 1
+    row = query("select n_ads, highest_ad_price from fact_listings where listing_id = 'A'")[0]
+    assert (row["n_ads"], row["highest_ad_price"]) == (2, 9_000_000)
