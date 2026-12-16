@@ -275,13 +275,21 @@ def refresh_listing_gaps(db):
     ]
     gone = [listing_id for listing_id in stored if listing_id not in gaps]
     with db.get_transaction() as conn:
+        # One statement for all the rows: one per row would wait on a round
+        # trip to the database each, which took most of an hour
         if changed:
             conn.execute(text("""
                 INSERT INTO fact_listing_registry (listing_id, level, n_sales, gap_pct)
-                VALUES (:listing_id, :level, :n_sales, :gap_pct)
+                SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:levels AS text[]),
+                    CAST(:n_sales AS integer[]), CAST(:gaps AS smallint[]))
                 ON CONFLICT (listing_id) DO UPDATE SET level = EXCLUDED.level,
                     n_sales = EXCLUDED.n_sales, gap_pct = EXCLUDED.gap_pct, updated_at = now()
-            """), changed)
+            """), {
+                "ids": [row["listing_id"] for row in changed],
+                "levels": [row["level"] for row in changed],
+                "n_sales": [row["n_sales"] for row in changed],
+                "gaps": [row["gap_pct"] for row in changed],
+            })
         if gone:
             conn.execute(text("DELETE FROM fact_listing_registry WHERE listing_id = ANY(:ids)"),
                          {"ids": gone})

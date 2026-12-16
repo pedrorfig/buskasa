@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
-from src import negotiation, registry, reports
+from src import negotiation, registry, reports, users
 from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
 from src.unit_types import UNIT_TYPE_FAMILIES
@@ -69,6 +69,69 @@ def link_number(name, low, high, default):
 def words_for(options, names):
     """The link words for the chosen options."""
     return [word for word, option in names.items() if option in options]
+
+
+# ---- Signed-in users ------------------------------------------------------------
+
+def auth_configured():
+    """Whether Google sign-in is set up in the app's secrets ([auth] and [auth.google])"""
+    try:
+        return "auth" in st.secrets and "google" in st.secrets["auth"]
+    except Exception:  # no secrets file at all
+        return False
+
+
+def current_user():
+    """
+    The signed-in user as {user_id, email, name}, or None. The first time in
+    a session, records them and loads what they keep into the session.
+    """
+    if not auth_configured() or not st.experimental_user.is_logged_in:
+        return None
+    user = {
+        "user_id": st.experimental_user.get("sub"),
+        "email": st.experimental_user.get("email"),
+        "name": st.experimental_user.get("name"),
+    }
+    if not user["user_id"] or not user["email"]:
+        return None
+    if st.session_state.get("user_id") != user["user_id"]:
+        with db_manager.get_transaction() as conn:
+            users.remember_user(conn, **user)
+            st.session_state.user_marks = users.marks(conn, user["user_id"])
+            st.session_state.user_seen = users.seen(conn, user["user_id"])
+            st.session_state.user_searches = users.saved_searches(conn, user["user_id"])
+        st.session_state.user_id = user["user_id"]
+    return user
+
+
+def mark_listing(listing_id, mark):
+    """Save or hide a listing for the signed-in user, or clear it with None"""
+    user_id = st.session_state.get("user_id")
+    if not user_id:
+        return
+    with db_manager.get_transaction() as conn:
+        users.set_mark(conn, user_id, listing_id, mark)
+    if mark is None:
+        st.session_state.user_marks.pop(listing_id, None)
+    else:
+        st.session_state.user_marks[listing_id] = mark
+
+
+def note_seen(listing_id):
+    """Remember that the signed-in user opened this listing"""
+    user_id = st.session_state.get("user_id")
+    if not user_id or listing_id in st.session_state.user_seen:
+        return
+    with db_manager.get_transaction() as conn:
+        users.record_seen(conn, user_id, listing_id)
+    st.session_state.user_seen.add(listing_id)
+
+
+def search_link(params):
+    """The app's relative link for a saved search's parameters"""
+    from urllib.parse import urlencode
+    return "?" + urlencode(params, doseq=True)
 
 
 # Listing cards beside the map: how many, and the height of their scroll box
@@ -340,7 +403,7 @@ class App:
         )
 
         with st.sidebar:
-            # Create title for Filter sidebar
+            self.create_account_section()
 
             self.filtered_data = self.data.copy()
 
@@ -565,6 +628,17 @@ class App:
                         link["negociacao"] = {v: k for k, v in NEGOTIATION_PARAMS.items()}[
                             negotiation_level]
 
+                user = current_user()
+                if user:
+                    with st.expander(
+                        "Meus anúncios", expanded=False, icon=":material/bookmark:"
+                    ):
+                        only_saved = st.checkbox("Só os salvos", key="only_saved")
+                        hide_hidden = st.checkbox(
+                            "Esconder os ocultados", value=True, key="hide_hidden"
+                        )
+                        hide_seen = st.checkbox("Esconder os já vistos", key="hide_seen")
+
                 submit = st.form_submit_button("Filtrar anúncios", type="primary")
 
             # Filters apply on every run, so a link's filters show at once
@@ -603,6 +677,15 @@ class App:
             keep &= is_remodeled_filter
             if negotiation_level:
                 keep &= data["negotiation_points"] >= negotiation.LEVEL_POINTS[negotiation_level]
+            # What the signed-in user keeps: personal, so not in the link
+            if user:
+                user_marks = st.session_state.user_marks
+                if only_saved:
+                    keep &= data.index.map(lambda i: user_marks.get(i) == users.SAVED)
+                elif hide_hidden:
+                    keep &= data.index.map(lambda i: user_marks.get(i) != users.HIDDEN)
+                if hide_seen:
+                    keep &= ~data.index.isin(st.session_state.user_seen)
             self.filtered_data = data.loc[keep]
             n_listings = len(self.filtered_data)
             st.caption(f"{n_listings:,} anúncio{'s' if n_listings != 1 else ''}".replace(",", "."))
@@ -758,6 +841,8 @@ class App:
             if point.get("curve_number") == 0 and point.get("customdata")
         ]
         st.session_state.selected_listing = points[0]["customdata"][5] if points else None
+        if st.session_state.selected_listing is not None:
+            note_seen(st.session_state.selected_listing)
 
         return
 
@@ -820,6 +905,7 @@ class App:
             ]
             st.caption(" · ".join(details))
             self.create_negotiation_badge(listing)
+            self.create_user_actions(listing)
             if insight is not None:
                 self.create_registry_insight(insight)
             if isinstance(listing["url"], str):
@@ -832,6 +918,91 @@ class App:
                 )
             with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
                 self.create_report_form(listing)
+
+    def create_account_section(self):
+        """Sign in with Google, or the signed-in user's name and saved searches"""
+        if not auth_configured():
+            return
+        user = current_user()
+        if user is None:
+            st.button(
+                "Entrar com Google", icon=":material/login:", on_click=st.login,
+                args=("google",), use_container_width=True,
+                help="Salve e esconda anúncios, veja quais já abriu e guarde suas buscas.",
+            )
+            return
+        first_name = (user["name"] or user["email"]).split()[0]
+        left, right = st.columns([0.65, 0.35], vertical_alignment="center")
+        left.caption(f"Olá, {first_name}")
+        right.button("Sair", on_click=st.logout, key="logout", use_container_width=True)
+        self.create_saved_searches()
+
+    def create_saved_searches(self):
+        """The user's saved searches as links, and saving the current one"""
+        searches = st.session_state.user_searches
+        with st.expander(
+            f"Minhas buscas ({len(searches)})", expanded=False, icon=":material/manage_search:"
+        ):
+            for search in searches:
+                left, right = st.columns([0.8, 0.2], vertical_alignment="center")
+                left.markdown(f"[{search['name']}]({search_link(search['params'])})")
+                right.button(
+                    "", icon=":material/delete:", key=f"delete_search_{search['search_id']}",
+                    help="Apagar esta busca", on_click=self.delete_search,
+                    args=(search["search_id"],),
+                )
+            name = st.text_input(
+                "Nome da busca", max_chars=users.MAX_NAME_LENGTH, key="search_name",
+                placeholder="Ex.: 2 quartos em Pinheiros",
+            )
+            if st.button("Salvar a busca atual", icon=":material/bookmark_add:",
+                         disabled=not name.strip(), key="save_search"):
+                params = {key: st.query_params.get_all(key) for key in st.query_params}
+                params = {key: values[0] if len(values) == 1 else values
+                          for key, values in params.items() if key != "revisar"}
+                with db_manager.get_transaction() as conn:
+                    saved = users.save_search(conn, st.session_state.user_id, name, params)
+                    st.session_state.user_searches = users.saved_searches(
+                        conn, st.session_state.user_id)
+                if saved:
+                    st.toast("Busca salva", icon=":material/bookmark_added:")
+                else:
+                    st.warning(f"Você já tem {users.MAX_SAVED_SEARCHES} buscas salvas; "
+                               "apague uma para salvar outra.")
+                st.rerun()
+            st.caption("Salva os filtros aplicados (os do endereço da página).")
+
+    @staticmethod
+    def delete_search(search_id):
+        with db_manager.get_transaction() as conn:
+            users.delete_search(conn, st.session_state.user_id, search_id)
+            st.session_state.user_searches = users.saved_searches(conn, st.session_state.user_id)
+
+    def create_user_actions(self, listing):
+        """Save and hide buttons, and whether it was seen, for a signed-in user"""
+        if not st.session_state.get("user_id"):
+            return
+        listing_id = listing.name
+        mark = st.session_state.user_marks.get(listing_id)
+        if listing_id in st.session_state.user_seen:
+            st.badge("Já visto", icon=":material/visibility:", color="gray")
+        save_col, hide_col = st.columns(2)
+        saved = mark == users.SAVED
+        save_col.button(
+            "Salvo" if saved else "Salvar",
+            icon=":material/bookmark_added:" if saved else ":material/bookmark_add:",
+            key=f"save_{listing_id}", use_container_width=True,
+            type="primary" if saved else "secondary",
+            on_click=mark_listing, args=(listing_id, None if saved else users.SAVED),
+        )
+        hidden = mark == users.HIDDEN
+        hide_col.button(
+            "Mostrar" if hidden else "Ocultar",
+            icon=":material/visibility:" if hidden else ":material/visibility_off:",
+            key=f"hide_{listing_id}", use_container_width=True,
+            on_click=mark_listing, args=(listing_id, None if hidden else users.HIDDEN),
+            help=None if hidden else "Some dos resultados (veja em Meus anúncios)",
+        )
 
     def create_negotiation_badge(self, listing):
         """The listing's negotiation potential, with its reasons"""
