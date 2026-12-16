@@ -6,8 +6,10 @@
         height: 100vh;
     }
 
-div[data-testid="stSidebarHeader"] > img, div[data-testid="collapsedControl"] > img {
+/* The logo, in the sidebar and when it is folded away */
+img[data-testid="stSidebarLogo"], img[data-testid="stHeaderLogo"] {
     height: 5rem;
+    max-height: none;
     width: auto;
 }
 div[data-testid="stSidebarHeader"], div[data-testid="stSidebarHeader"] > *,div[data-testid="collapsedControl"], div[data-testid="collapsedControl"] > * {
@@ -38,8 +40,7 @@ div[data-testid="stForm"] {
 }
 
 /* The card of the listing clicked on the map */
-/* (Streamlit draws the border on the wrapper two levels up) */
-div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-selected_card) {
+.st-key-selected_card {
     border: 2px solid #1c83e1;
 }
 

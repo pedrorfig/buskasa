@@ -86,12 +86,12 @@ def current_user():
     The signed-in user as {user_id, email, name}, or None. The first time in
     a session, records them and loads what they keep into the session.
     """
-    if not auth_configured() or not st.experimental_user.is_logged_in:
+    if not auth_configured() or not st.user.is_logged_in:
         return None
     user = {
-        "user_id": st.experimental_user.get("sub"),
-        "email": st.experimental_user.get("email"),
-        "name": st.experimental_user.get("name"),
+        "user_id": st.user.get("sub"),
+        "email": st.user.get("email"),
+        "name": st.user.get("name"),
     }
     if not user["user_id"] or not user["email"]:
         return None
@@ -830,7 +830,7 @@ class App:
         event = st.plotly_chart(
             fig,
             config={"displayModeBar": False, "scrollZoom": True},
-            use_container_width=True,
+            width="stretch",
             on_select="rerun",
             selection_mode="points",
             key="listings_map",
@@ -910,13 +910,13 @@ class App:
                 self.create_registry_insight(insight)
             if isinstance(listing["url"], str):
                 portal = PORTAL_NAMES.get(listing["source"], "ZAP")
-                st.link_button(f"Ver no {portal}", listing["url"], use_container_width=True)
+                st.link_button(f"Ver no {portal}", listing["url"], width="stretch")
             if isinstance(listing["twin_url"], str):
                 twin_portal = PORTAL_NAMES.get(listing["twin_source"], "outro portal")
                 st.link_button(
-                    f"Também no {twin_portal}", listing["twin_url"], use_container_width=True
+                    f"Também no {twin_portal}", listing["twin_url"], width="stretch"
                 )
-            with st.popover("Reportar problema", icon=":material/flag:", use_container_width=True):
+            with st.popover("Reportar problema", icon=":material/flag:", width="stretch"):
                 self.create_report_form(listing)
 
     def create_account_section(self):
@@ -927,21 +927,23 @@ class App:
         if user is None:
             st.button(
                 "Entrar com Google", icon=":material/login:", on_click=st.login,
-                args=("google",), use_container_width=True,
+                args=("google",), width="stretch",
                 help="Salve e esconda anúncios, veja quais já abriu e guarde suas buscas.",
             )
             return
         first_name = (user["name"] or user["email"]).split()[0]
         left, right = st.columns([0.65, 0.35], vertical_alignment="center")
         left.caption(f"Olá, {first_name}")
-        right.button("Sair", on_click=st.logout, key="logout", use_container_width=True)
+        right.button("Sair", on_click=st.logout, key="logout", width="stretch")
         self.create_saved_searches()
 
     def create_saved_searches(self):
         """The user's saved searches as links, and saving the current one"""
         searches = st.session_state.user_searches
+        # Open right after saving or deleting one, to show the change
+        changed = st.session_state.pop("searches_changed", False)
         with st.expander(
-            f"Minhas buscas ({len(searches)})", expanded=False, icon=":material/manage_search:"
+            f"Minhas buscas ({len(searches)})", expanded=changed, icon=":material/manage_search:"
         ):
             for search in searches:
                 left, right = st.columns([0.8, 0.2], vertical_alignment="center")
@@ -964,6 +966,7 @@ class App:
                     saved = users.save_search(conn, st.session_state.user_id, name, params)
                     st.session_state.user_searches = users.saved_searches(
                         conn, st.session_state.user_id)
+                st.session_state.searches_changed = True
                 if saved:
                     st.toast("Busca salva", icon=":material/bookmark_added:")
                 else:
@@ -974,6 +977,7 @@ class App:
 
     @staticmethod
     def delete_search(search_id):
+        st.session_state.searches_changed = True
         with db_manager.get_transaction() as conn:
             users.delete_search(conn, st.session_state.user_id, search_id)
             st.session_state.user_searches = users.saved_searches(conn, st.session_state.user_id)
@@ -991,7 +995,7 @@ class App:
         save_col.button(
             "Salvo" if saved else "Salvar",
             icon=":material/bookmark_added:" if saved else ":material/bookmark_add:",
-            key=f"save_{listing_id}", use_container_width=True,
+            key=f"save_{listing_id}", width="stretch",
             type="primary" if saved else "secondary",
             on_click=mark_listing, args=(listing_id, None if saved else users.SAVED),
         )
@@ -999,7 +1003,7 @@ class App:
         hide_col.button(
             "Mostrar" if hidden else "Ocultar",
             icon=":material/visibility:" if hidden else ":material/visibility_off:",
-            key=f"hide_{listing_id}", use_container_width=True,
+            key=f"hide_{listing_id}", width="stretch",
             on_click=mark_listing, args=(listing_id, None if hidden else users.HIDDEN),
             help=None if hidden else "Some dos resultados (veja em Meus anúncios)",
         )
@@ -1062,7 +1066,7 @@ class App:
             comment = st.text_area(
                 "Detalhes (opcional)", max_chars=reports.MAX_COMMENT_LENGTH
             )
-            if not st.form_submit_button("Enviar", use_container_width=True):
+            if not st.form_submit_button("Enviar", width="stretch"):
                 return
         slot.empty()
         with db_manager.get_transaction() as conn:
@@ -1102,9 +1106,9 @@ class App:
             return
         confirm_column, reject_column = st.columns(2)
         decision = None
-        if confirm_column.button("Confirmar e esconder", type="primary", use_container_width=True):
+        if confirm_column.button("Confirmar e esconder", type="primary", width="stretch"):
             decision = True
-        if reject_column.button("Rejeitar", use_container_width=True):
+        if reject_column.button("Rejeitar", width="stretch"):
             decision = False
         if decision is None:
             return
