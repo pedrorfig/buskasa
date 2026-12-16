@@ -2,9 +2,18 @@
 
 .element-container:has(iframe[height="0"]) {display: none;}
 
-.stPlotlyChart {
-        height: 100vh;
-    }
+/* The map takes the window's height. Its chart, the frame around it and the
+   figure all need it: a frame left at Plotly's 450px default cuts the map off */
+.st-key-listings_map,
+.st-key-listings_map [data-testid="stFullScreenFrame"],
+.st-key-listings_map .stPlotlyChart,
+.st-key-listings_map .js-plotly-plot {
+    height: 100vh;
+}
+/* Streamlit sizes the box around a chart with flex, not height */
+.st-key-listings_map {
+    flex: 0 0 100vh;
+}
 
 /* The logo, in the sidebar and when it is folded away */
 img[data-testid="stSidebarLogo"], img[data-testid="stHeaderLogo"] {
@@ -28,9 +37,6 @@ h2 {
 div[data-testid="stMainBlockContainer"] {
     padding: 0px;}
 
-div[class="js-plotly-plot"] {
-    height: 100%;
-}
 div[data-testid="stForm"] {
     padding-top: 5px;
 }
@@ -60,8 +66,14 @@ div[data-testid="stForm"] {
         width: 100% !important;
         flex: 1 1 100% !important;
     }
-    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) .stPlotlyChart {
+    .st-key-listings_map,
+    .st-key-listings_map [data-testid="stFullScreenFrame"],
+    .st-key-listings_map .stPlotlyChart,
+    .st-key-listings_map .js-plotly-plot {
         height: 65vh;
+    }
+    .st-key-listings_map {
+        flex: 0 0 65vh;
     }
     /* The cards scroll with the page instead of in a box of their own */
     div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-listing_cards) {
