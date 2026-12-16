@@ -71,11 +71,12 @@
   - **asking above the registered sales** (São Paulo sales, `fact_listing_registry`, refreshed after each listings run and each ITBI load): 15% above +1, 30% +2.
   - "Alto" from 4 points, "Médio" from 2. No points means we know too little, so there is no "Baixo". Check on Dec 14 data with the signs available then (time and registry): 2,023 of 11,236 SP sale deals "Médio", 6 "Alto".
   - Migration `20261220_negotiation.sql`. The ITBI run that fills the registry gaps (49695024760) was refused by the city (403) on its first try; the new retry job took over.
-### Phase 4: users (on the branch)
+### Phase 4: users (#32, merged; migration applied Dec 16)
 - **Sign in with Google** through Streamlit's own `st.login` (Authlib). Off until `[auth]` and `[auth.google]` are in the app's secrets (`.streamlit/secrets.toml.example` says how to make the Google OAuth client). Anonymous browsing is unchanged.
 - **Signed in:** "Salvar" and "Ocultar" on each card; a listing opened from the map is marked "Já visto"; "Meus anúncios" in the filters: only saved, hide hidden (on by default), hide seen. These are personal, so not in the link.
 - **Saved searches** ("Minhas buscas"): saves the applied filters (the page's link parameters) under a name, up to 20, listed as links; `notify` and `last_notified_at` wait for the alerts.
 - Tables `app_users` (keyed by the identity token's subject), `user_listing_marks`, `user_listing_views`, `user_saved_searches`, all with RLS and no policies (the app writes them server-side). Migration `20261221_users.sql`; code in `src/users.py`.
+- **Sign-in fix** (on the branch): signing in failed with "400: 'NoneType' object does not support item assignment". Streamlit 1.44 keeps the login state with no session, and Authlib 1.6.6 and later write into that session. Rather than pin an old Authlib, the app moves to Streamlit 1.68, whose login runs on Starlette with a real session (plus `httpx`, which its login needs): `st.experimental_user` becomes `st.user`, `use_container_width` becomes `width="stretch"`, and the stylesheet's logo and selected-card rules follow 1.68's page structure. Checked locally with a stand-in sign-in provider: sign in, save, hide, save a search, sign out.
 - **Next for users:** weekly email alerts for saved searches. Needs a domain verified in Resend: the shared sender only delivers to the account owner.
 - **Next:** check the levels after a few runs of price history; a one-off flag backfill for old street numbers; a street-level fallback for QuintoAndar/Loft.
 ## Next

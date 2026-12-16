@@ -5,6 +5,7 @@ plotly==6.0.1
 psycopg2-binary==2.9.10
 python-dotenv==1.1.0
 SQLAlchemy==2.0.40
-streamlit==1.44.1
-# Sign in with Google (st.login)
+streamlit==1.68.0
+# Sign in with Google (st.login): what streamlit[auth] installs
 Authlib==1.9.11
+httpx==0.29.0
