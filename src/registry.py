@@ -23,6 +23,13 @@ CITY = "São Paulo"
 # Sales needed to compare a listing with them
 MIN_BUILDING_SALES = 3
 MIN_STRETCH_SALES = 5
+# A building whose recent sales are all within this share of its median
+# built area has, in effect, one floor plan
+ONE_PLAN_SPREAD = 0.15
+ONE_PLAN_MIN_SALES = 3
+# An ad of such a building is its usual flat when the building's built
+# area over the ad's area is in this range (built includes common areas)
+SAME_PLAN_RATIO = (0.95, 2.0)
 FAMILY = {t: family for family, types in UNIT_TYPE_FAMILIES.items() for t in types}
 MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
 
@@ -152,11 +159,38 @@ def insights(listings, buildings, stretches, factors, is_sale):
         else:
             continue
         insight.factor = area_factor(factors, listing["neighborhood"], key.family)
-        if is_sale and comparable and insight.factor and listing["price_per_area"] > 0:
+        if not (is_sale and comparable):
+            pass
+        elif building is not None and same_plan(building, listing):
+            # The building's usual flat: its price against theirs. The
+            # neighbourhood's area factor can be far from this building's
+            # own (an ad of 85 m² in a building of 97 m² built, where the
+            # neighbourhood says 1.55 x 85 = 132 m²)
+            insight.gap_pct = round((listing["price"] / insight.median_price - 1) * 100)
+        elif insight.factor and listing["price_per_area"] > 0:
             asked = listing["price_per_area"] / insight.factor
             insight.gap_pct = round((asked / insight.median_price_per_built_area - 1) * 100)
         found[listing_id] = insight
     return found
+
+
+def same_plan(building, listing):
+    """
+    Whether the listing is the building's usual flat: the building's sales
+    are all about one size, and the ad's area fits it
+    """
+    median = getattr(building, "median_built_area", None)
+    areas = [sale.get("built_area") for sale in (building.recent_sales or [])]
+    areas = [a for a in areas if a]
+    if not median or pd.isna(median) or len(areas) < ONE_PLAN_MIN_SALES:
+        return False
+    if any(abs(a / median - 1) > ONE_PLAN_SPREAD for a in areas):
+        return False
+    area, price = listing.get("total_area_m2"), listing.get("price")
+    if not area or pd.isna(area) or not price or pd.isna(price) or area <= 0:
+        return False
+    low, high = SAME_PLAN_RATIO
+    return low <= median / area <= high
 
 
 # ---- Words for the card ---------------------------------------------------------

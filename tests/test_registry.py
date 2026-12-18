@@ -30,6 +30,7 @@ def listings(*rows):
         "street_address": "Avenida Vereador José Diniz", "street_number": "3834",
         "street_number_is_estimated": False, "zip_code": "04604-007",
         "unit_type": "APARTMENT", "neighborhood": "Campo Belo", "price_per_area": 12000.0,
+        "price": 1_200_000, "total_area_m2": 100.0,
     }
     frame = pd.DataFrame([{**defaults, **r} for r in rows])
     frame.index = [f"id{i}" for i in range(len(frame))]
@@ -40,7 +41,7 @@ def building(**values):
     return {
         "street_key": "JOSE DINIZ", "street_number": 3834, "zip_code": "04604007",
         "unit_type": "APARTMENT", "n_sales": 7, "median_price": 1_200_000,
-        "median_price_per_built_area": 8000.0, "first_sale_date": date(2024, 1, 10),
+        "median_built_area": 150.0, "median_price_per_built_area": 8000.0, "first_sale_date": date(2024, 1, 10),
         "last_sale_date": date(2026, 8, 3), "year_built": 1978,
         "standard": "Residencial vertical, padrão B",
         "recent_sales": [{"date": "2026-08-03", "price": 850000, "built_area": 120.0}],
@@ -86,6 +87,44 @@ def test_the_building_comes_first_and_is_compared_after_the_area_factor():
     assert insight.level == "building" and insight.factor == 1.25
     # 12,000 / 1.25 = 9,600 against 8,000: 20% above
     assert insight.gap_pct == 20
+
+
+ONE_PLAN_SALES = [
+    {"date": "2026-08-03", "price": 330000, "built_area": 96.0},
+    {"date": "2026-06-10", "price": 375000, "built_area": 98.0},
+    {"date": "2026-06-02", "price": 420000, "built_area": 98.0},
+    {"date": "2025-02-20", "price": 400000, "built_area": 96.0},
+]
+
+
+def test_a_one_plan_building_compares_the_total_price():
+    # Ipiranga: 85 m² at R$ 390 mil in a building whose 4 sales were all
+    # 96 to 98 m² built, median R$ 388 mil. The neighbourhood factor (1.55)
+    # made it look 26% below; against the sales' prices it is in line
+    rows = listings({"neighborhood": "Ipiranga", "price": 390_000, "total_area_m2": 85.0,
+                     "price_per_area": 4588.0})
+    one_plan = building(n_sales=4, median_price=388_000, median_built_area=97.0,
+                        median_price_per_built_area=4000.0, recent_sales=ONE_PLAN_SALES)
+    factors = pd.DataFrame([{"neighborhood": "Ipiranga", "unit_type": "APARTMENT",
+                             "factor": 1.55}])
+    insight = found(rows, [one_plan], factors=factors)["id0"]
+    assert insight.gap_pct == 1
+    assert registry.gap_badge(insight)[1] == "gray"
+
+
+def test_a_flat_unlike_the_buildings_sales_falls_back_to_the_price_per_m2():
+    # A 200 m² penthouse in that building is not its usual flat
+    rows = listings({"price": 1_000_000, "total_area_m2": 200.0, "price_per_area": 5000.0})
+    one_plan = building(median_built_area=97.0, median_price_per_built_area=4000.0,
+                        recent_sales=ONE_PLAN_SALES)
+    # 5,000 / 1.25 = 4,000 against 4,000
+    assert found(rows, [one_plan])["id0"].gap_pct == 0
+    # Sales of mixed sizes: no single plan, so the price per m² too
+    mixed = ONE_PLAN_SALES[:3] + [{"date": "2025-01-01", "price": 900000, "built_area": 180.0}]
+    rows = listings({"price": 400_000, "total_area_m2": 85.0, "price_per_area": 5000.0})
+    insight = found(rows, [building(median_built_area=97.0, median_price_per_built_area=4000.0,
+                                    recent_sales=mixed)])["id0"]
+    assert insight.gap_pct == 0
 
 
 def test_a_building_is_found_by_cep_when_the_street_is_written_otherwise():
