@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
+from sqlalchemy import text
 
 from src import negotiation, registry, reports, users
 from src.cross_source import PORTAL_NAMES
@@ -35,11 +36,15 @@ GREEN_DENSITY_PARAMS = {
 }
 # Link word -> the lowest negotiation level shown
 NEGOTIATION_PARAMS = {"medio": negotiation.MEDIUM, "alto": negotiation.HIGH}
-NEGOTIATION_CHOICES = {
-    None: "Qualquer",
-    negotiation.MEDIUM: "Médio ou alto",
-    negotiation.HIGH: "Alto",
+# Bedrooms the filter offers, as "n or more"
+BEDROOM_CHOICES = [1, 2, 3, 4]
+GREEN_DENSITY_LABELS = {
+    "Pouco Verde": "Urbano",
+    "Moderadamente Verde": "Equilibrado",
+    "Bastante Verde": "Arborizado",
 }
+# The negotiation filter's choices, by link word ("" for any)
+NEGOTIATION_CHOICES = {"": "Qualquer", "medio": "Média ou alta", "alto": "Alta"}
 MOVEMENT_PARAMS = {
     "muito-calmo": "Muito Calmo",
     "calmo": "Calmo",
@@ -245,11 +250,62 @@ def get_listings(business_type, city):
 
 
 
-# The map's colours run from blue to red over this range of the city's price
-# per m²; the few listings beyond it take the end colours, so they do not
-# squeeze everyone else into the middle of the scale
-COLOUR_PERCENTILES = (1, 99)
+# The welcome dialog's pitch: what Buskasa does, in three lines
+WELCOME_HTML = """
+<div class="welcome">
+  <p class="welcome-hook">Toda semana a gente lê milhares de anúncios e deixa
+  só os que custam menos que o resto do bairro. Você começa pelos achados.</p>
+  <div class="welcome-points">
+    <div><span class="material-symbols-rounded">sell</span>
+      <p><b>Só preço bom</b>Um em cada quatro anúncios passa: os mais baratos
+      por m² de cada bairro.</p></div>
+    <div><span class="material-symbols-rounded">park</span>
+      <p><b>A rua do seu jeito</b>Mais árvores, menos ônibus na porta: filtre
+      pelo entorno, não só pelo imóvel.</p></div>
+    <div><span class="material-symbols-rounded">handshake</span>
+      <p><b>Espaço para negociar</b>Preço que já caiu, tempo anunciado e vendas
+      registradas na Prefeitura de SP.</p></div>
+  </div>
+</div>
+"""
 
+
+@st.cache_data(show_spinner=False, ttl="6h")
+def count_deals(city):
+    """{business type: listings shown} in a city, for the welcome dialog"""
+    try:
+        with db_manager.get_connection() as conn:
+            rows = conn.execute(text("""
+                SELECT business_type, count(*) FROM fact_listings
+                WHERE city = :city AND is_active AND price_per_area_in_first_quartile
+                AND price > 0 AND NOT is_price_outlier
+                GROUP BY 1
+            """), {"city": city}).all()
+    except Exception:
+        logger.exception("Could not count the deals")
+        return None
+    counts = dict(rows)
+    return {"SALE": counts.get("SALE", 0), "RENTAL": counts.get("RENTAL", 0)}
+
+
+def format_count(n):
+    """12.345, Brazilian style"""
+    return f"{n:,}".replace(",", ".")
+
+
+# Buskasa teal, for marks that need the brand colour outside the theme
+TEAL = "#127a64"
+MUTED_BAR = "#d5dfdc"
+# Map tiers by how far below the neighbourhood's median R$/m² a listing is:
+# (lowest %, name, colour), best last so it draws on top. One hue, light to
+# dark, checked for contrast against the map and for colour-blind readers.
+DEAL_TIERS = [
+    (None, "Bom", "#5ab49c"),
+    (30, "Ótimo", "#1b8a73"),
+    (40, "Excelente", "#0a4d42"),
+]
+DEAL_TIER_LEGEND = {"Bom": "Bom · até 30%", "Ótimo": "Ótimo · 30 a 40%",
+                    "Excelente": "Excelente · 40% ou mais"}
 
 @st.cache_data(show_spinner=False, ttl="6h")
 def get_registry_insights(listing_ids, business_type, city):
@@ -270,14 +326,20 @@ def get_registry_insights(listing_ids, business_type, city):
     return registry.insights(listings, buildings, stretches, factors, business_type == "SALE")
 
 
-def colour_range(prices_per_area):
-    """The price per m² at the blue and red ends of the map's colour scale"""
-    values = np.asarray(prices_per_area, dtype=float)
-    values = values[np.isfinite(values) & (values > 0)]
-    if values.size == 0:
-        return 0.0, 1.0
-    low, high = np.percentile(values, COLOUR_PERCENTILES)
-    return float(low), float(max(high, low + 1))
+def deal_tier(below_median_pct):
+    """The map tier of a listing so far below its neighbourhood's median"""
+    name = DEAL_TIERS[0][1]
+    for low, tier, _ in DEAL_TIERS:
+        if low is not None and pd.notna(below_median_pct) and below_median_pct >= low:
+            name = tier
+    return name
+
+
+def bedrooms_text(n):
+    """1 quarto, 3 quartos"""
+    if pd.isna(n):
+        return "quartos ?"
+    return f"{n:.0f} quarto{'' if n == 1 else 's'}"
 
 
 class App:
@@ -302,43 +364,36 @@ class App:
                 st.session_state.business_type = business_type
         if "business_type" not in st.session_state and "city" not in st.session_state:
 
-            @st.dialog("🎉 Bem-vindo(a) ao Buskasa!", width="small")
+            # streamlit_app.py waits for both before showing listings
+            st.session_state.business_type = None
+            st.session_state.city = None
+
+            @st.dialog("Bem-vindo ao Buskasa", width="medium", dismissible=False)
             def welcome():
-                st.write(
-                    """
-                        Aqui, você encontra o lar ideal com os critérios que realmente importam! 🏡🌿
-
-                        🔍 Destaques que vão facilitar sua busca:
-
-                        - Custo-benefício otimizado: a gente já seleciona os melhores anúncios pra você.
-                        - Silêncio no entorno: veja quão tranquilo é o ambiente ao redor.
-                        - Mais verde: filtre por áreas com mais natureza e qualidade de vida.
-                        - Sem fraudes: bloqueamos anúncios suspeitos pra você não perder tempo.
-
-                        O que você procura? 🚀
-                        """
-                )
-                col1, col2, col3, col4 = st.columns(
-                    [0.25, 0.25, 0.25, 0.25], gap="small"
-                )
-                if "business_type" not in st.session_state:
-                    st.session_state.business_type = None
-                if "city" not in st.session_state:
-                    st.session_state.city = None
-
-                city = st.selectbox(
-                    "Cidade",
-                    options=["São Paulo", "Rio de Janeiro"],
+                st.markdown(WELCOME_HTML, unsafe_allow_html=True)
+                city = st.segmented_control(
+                    "Onde você procura?",
+                    options=list(CITY_PARAMS.values()),
+                    default="São Paulo",
+                    required=True,
                     key="city_modal",
-                    index=0,
+                    width="stretch",
                 )
-
-                with col2:
-                    if st.button("Comprar", type="primary"):
-                        choose(city, "SALE")
-                with col3:
-                    if st.button("Alugar", type="primary"):
-                        choose(city, "RENTAL")
+                city = city or "São Paulo"
+                deals = count_deals(city)
+                if deals:
+                    st.caption(
+                        f"{format_count(deals['SALE'])} imóveis à venda e "
+                        f"{format_count(deals['RENTAL'])} para alugar abaixo do preço "
+                        f"do bairro em {city} agora."
+                    )
+                buy, rent = st.columns(2)
+                if buy.button("Quero comprar", type="primary", icon=":material/key:",
+                              width="stretch"):
+                    choose(city, "SALE")
+                if rent.button("Quero alugar", icon=":material/calendar_month:",
+                               width="stretch"):
+                    choose(city, "RENTAL")
 
             def choose(city, business_type):
                 st.session_state.city = city
@@ -360,106 +415,84 @@ class App:
             st.session_state.business_type, st.session_state.city
         )
 
-    def create_price_per_area_distribution_histogram(self):
-        fig = go.Figure()
-        _, bins = np.histogram(self.city_price_per_area_distribution, bins="auto")
-
-        fig.add_trace(
-            go.Histogram(
-                x=self.city_price_per_area_distribution,
-                xbins={"size": bins[1] - bins[0]},
-                marker={
-                    "colorscale": "Jet",
-                    "color": bins,
-                    "cmin": bins.min(),
-                    "cmax": bins.max(),
-                },
+    def create_price_per_area_distribution_histogram(self, chosen_max):
+        """The city's R$/m², with the part the filter keeps in Buskasa teal"""
+        values = np.asarray(self.city_price_per_area_distribution, dtype=float)
+        counts, edges = np.histogram(values, bins=24)
+        centres = (edges[:-1] + edges[1:]) / 2
+        kept = edges[:-1] <= chosen_max
+        fig = go.Figure(
+            go.Bar(
+                x=centres,
+                y=counts,
+                width=(edges[1] - edges[0]) * 0.8,
+                marker=dict(color=np.where(kept, TEAL, MUTED_BAR), line_width=0,
+                            cornerradius=3),
                 hoverinfo="skip",
             )
         )
-
-        fig.update_yaxes(showgrid=False, visible=False, showticklabels=False)
+        fig.update_yaxes(visible=False)
+        fig.update_xaxes(
+            showgrid=False, ticks="", tickfont=dict(size=10, color="#6b7a77"),
+            tickformat="~s", nticks=4, fixedrange=True,
+        )
         fig.update_layout(
             margin=dict(l=0, r=0, t=0, b=0),
             plot_bgcolor="rgba(0,0,0,0)",
             paper_bgcolor="rgba(0,0,0,0)",
-            height=150,
+            height=90,
             dragmode=False,
             hovermode=False,
+            bargap=0,
             uirevision="constant",
         )
-        with st.container(height=150, border=False):
-
-            st.plotly_chart(
-                fig,
-                config={"displayModeBar": False, "responsive": False},
-            )
-
-        return
-
-    def create_side_bar_with_filters(self):
-        # Create sidebar logo
-        st.logo(
-            os.path.join("assets", "Buskasa.png"),
+        st.plotly_chart(
+            fig, config={"displayModeBar": False, "staticPlot": True}, height=90,
+            key="price_per_area_histogram",
         )
 
+    def create_side_bar_with_filters(self):
+        st.logo(os.path.join("assets", "Buskasa.png"))
+        is_sale = st.session_state.business_type == "SALE"
+
         with st.sidebar:
+            self.create_context_switch()
             self.create_account_section()
 
             self.filtered_data = self.data.copy()
+            self.city_price_per_area_distribution = [*self.data["price_per_area"]]
 
             # What the filters say, for the link (only those that filter)
             link = {}
-            with st.form("listing_filters"):
-                st.header("Filtros")
-                with st.expander(
-                    "Localização", expanded=False, icon=":material/location_on:"
-                ):
-
-                    self.city_price_per_area_distribution = [
-                        *self.data["price_per_area"]
-                    ]
-                    st.divider()
-
-                    # Create neighborhood filter
-                    st.markdown("Bairro")
+            with st.form("listing_filters", border=False):
+                with st.expander("Onde", expanded=True, icon=":material/location_on:"):
                     neighborhood_options = sorted(self.data["neighborhood"].unique())
                     neighborhood = st.multiselect(
-                        "Bairro",
+                        "Bairros",
                         options=neighborhood_options,
                         default=link_choices("bairro", neighborhood_options),
-                        placeholder="Selecione um bairro",
-                        label_visibility="collapsed",
+                        placeholder="Todos os bairros",
                     )
                     link["bairro"] = neighborhood
-
-                    st.divider()
-                    # Type of street location filter
-                    st.markdown("Tipo de Localização")
-                    location_type_options = list(self.data["location_type"].dropna().unique())
-                    location_type = st.multiselect(
-                        "Location Type",
+                    location_type_options = sorted(self.data["location_type"].dropna().unique())
+                    location_type = st.pills(
+                        "Tipo de via",
                         options=location_type_options,
+                        selection_mode="multi",
                         default=link_choices("local", location_type_options),
-                        placeholder="Selecione um tipo de localização",
-                        label_visibility="collapsed",
                     )
                     link["local"] = location_type
-                with st.expander(
-                    "Características do Imóvel", expanded=False, icon=":material/home:"
-                ):
-                    st.markdown("Tipo de Imóvel")
-                    unit_type = st.multiselect(
-                        label="Tipo de imóvel",
+
+                with st.expander("O imóvel", expanded=True, icon=":material/home:"):
+                    unit_type = st.pills(
+                        "Tipo",
                         options=["Apartamentos", "Casas"],
+                        selection_mode="multi",
                         default=link_choices(
                             "imovel", ["Apartamentos", "Casas"], UNIT_TYPE_PARAMS
                         ),
-                        placeholder="Apartamentos e Casas",
-                        label_visibility="collapsed",
                     )
                     link["imovel"] = words_for(unit_type, UNIT_TYPE_PARAMS)
-                    # Determine the condition based on the selection
                     if unit_type == ["Apartamentos"]:
                         unit_type_filter = self.data["unit_type"].isin(
                             UNIT_TYPE_FAMILIES["APARTMENT"]
@@ -470,142 +503,113 @@ class App:
                         )
                     else:
                         unit_type_filter = True  # Show all rows
-                    st.divider()
-                    st.markdown("Número de quartos")
-                    bedroom_options = sorted(self.data["bedrooms"].dropna().unique())
-                    bedrooms_wanted = link_number(
-                        "quartos", bedroom_options[0], bedroom_options[-1], float(bedroom_options[0])
-                    )
-                    number_bedrooms = st.selectbox(
-                        "Number of Bedrooms",
-                        options=bedroom_options,
-                        index=next(
-                            (i for i, n in enumerate(bedroom_options) if n >= bedrooms_wanted), 0
-                        ),
-                        placeholder="Selecione um número de quartos",
-                        label_visibility="collapsed",
-                        format_func=lambda x: f"{int(x)}+" if x == x else None,
+
+                    bedrooms_wanted = link_number("quartos", 1, BEDROOM_CHOICES[-1], 0)
+                    number_bedrooms = st.segmented_control(
+                        "Quartos",
+                        options=BEDROOM_CHOICES,
+                        default=bedrooms_wanted if bedrooms_wanted in BEDROOM_CHOICES else None,
+                        format_func=lambda n: f"{n}+",
+                        width="stretch",
                         key="number_bedrooms",
                     )
-                    if number_bedrooms != bedroom_options[0]:
+                    if number_bedrooms:
                         link["quartos"] = int(number_bedrooms)
-                    st.divider()
-                    st.markdown("Área (m²)")
+
+                    price_step = 100000 if is_sale else 1000
+                    price_low = math.floor(self.data["price"].min() / price_step) * price_step
+                    # Rounded up, so the dearest listing is inside the range
+                    # (rentals were rounded down, which hid it)
+                    price_high = math.ceil(self.data["price"].max() / price_step) * price_step
+                    price = st.slider(
+                        "Preço até (R$)" if is_sale else "Aluguel até (R$)",
+                        min_value=price_low,
+                        max_value=price_high,
+                        value=link_number("preco_max", price_low, price_high, price_high),
+                        step=price_step,
+                        format="localized",
+                        key="price",
+                    )
+                    if price != price_high:
+                        link["preco_max"] = price
+
                     area_low = math.floor(self.data["total_area_m2"].min() / 50) * 50
                     area_high = math.ceil(self.data["total_area_m2"].max() / 50) * 50
                     area = st.slider(
-                        "Area",
+                        "Área (m²)",
                         min_value=area_low,
                         max_value=area_high,
                         value=(
                             link_number("area_min", area_low, area_high, area_low),
                             link_number("area_max", area_low, area_high, area_high),
                         ),
-                        step=50,
-                        format="m² %d",
-                        label_visibility="collapsed",
+                        step=10,
+                        format="%d m²",
                         key="area",
                     )
                     if area[0] != area_low:
                         link["area_min"] = area[0]
                     if area[1] != area_high:
                         link["area_max"] = area[1]
-                    st.divider()
-                    st.markdown("Preço (R$)")
 
-                    price_step = 100000 if st.session_state.business_type == "SALE" else 1000
-                    price_low = math.floor(self.data["price"].min() / price_step) * price_step
-                    # Rounded up, so the dearest listing is inside the range
-                    # (rentals were rounded down, which hid it)
-                    price_high = math.ceil(self.data["price"].max() / price_step) * price_step
-                    price = st.slider(
-                        "Price",
-                        min_value=price_low,
-                        max_value=price_high,
-                        value=link_number("preco_max", price_low, price_high, price_high),
-                        step=price_step,
-                        format="R$ %d",
-                        label_visibility="collapsed",
-                        key="price",
-                    )
-                    if price != price_high:
-                        link["preco_max"] = price
                 with st.expander(
-                    "Filtros inteligentes",
-                    expanded=True,
-                    icon=":material/emoji_objects:",
+                    "Diferenciais Buskasa", expanded=True, icon=":material/auto_awesome:"
                 ):
-                    st.markdown("Custo-benefício")
-
-                    self.create_price_per_area_distribution_histogram()
-
                     ppa_low = math.floor(self.data["price_per_area"].min() / 100) * 100
                     ppa_high = math.ceil(self.data["price_per_area"].max() / 100) * 100
+                    ppa_chosen = link_number("m2_max", ppa_low, ppa_high, ppa_high)
+                    st.markdown('<p class="bk-label">Preço por m² até</p>',
+                                unsafe_allow_html=True)
+                    self.create_price_per_area_distribution_histogram(ppa_chosen)
                     price_per_area = st.slider(
-                        "Price per Area (R$/m²)",
+                        "Preço por m² até",
                         min_value=ppa_low,
                         max_value=ppa_high,
-                        step=100 if st.session_state.business_type == "SALE" else 10,
-                        value=link_number("m2_max", ppa_low, ppa_high, ppa_high),
-                        format="R$/m² %d",
+                        step=100 if is_sale else 10,
+                        value=ppa_chosen,
+                        format="R$ %d/m²",
                         label_visibility="collapsed",
                         key="price_per_area",
                     )
                     if price_per_area != ppa_high:
                         link["m2_max"] = price_per_area
+                    st.caption(
+                        "Todos já estão entre os 25% mais baratos por m² do bairro; "
+                        "este filtro aperta mais."
+                    )
 
-                    st.divider()
-                    st.markdown("Arborização")
-                    green_density_map = {
-                        "Pouco Verde": "Urbano",
-                        "Moderadamente Verde": "Balanceado",
-                        "Bastante Verde": "Arborizado",
-                    }
-                    green_density = st.multiselect(
-                        "Green Density",
-                        options=(
-                            "Pouco Verde",
-                            "Moderadamente Verde",
-                            "Bastante Verde",
-                        ),
-                        format_func=lambda x: green_density_map[x],
+                    green_density = st.pills(
+                        "Arborização da rua",
+                        options=list(GREEN_DENSITY_LABELS),
+                        selection_mode="multi",
+                        format_func=GREEN_DENSITY_LABELS.get,
                         default=link_choices(
-                            "verde", green_density_map, GREEN_DENSITY_PARAMS
+                            "verde", GREEN_DENSITY_LABELS, GREEN_DENSITY_PARAMS
                         ),
-                        label_visibility="collapsed",
                         key="green_density",
                     )
                     link["verde"] = words_for(green_density, GREEN_DENSITY_PARAMS)
 
-                    st.divider()
-                    st.markdown("Movimentação")
-                    movement_intensity = st.multiselect(
-                        "Green Density",
-                        options=["Muito Calmo", "Calmo", "Movimentado", "Agitado"],
+                    movement_intensity = st.pills(
+                        "Movimento de ônibus",
+                        options=list(MOVEMENT_PARAMS.values()),
+                        selection_mode="multi",
                         default=link_choices(
                             "movimento", MOVEMENT_PARAMS.values(), MOVEMENT_PARAMS
                         ),
-                        label_visibility="collapsed",
                         key="n_nearby_bus_lanes_grouped",
                     )
                     link["movimento"] = words_for(movement_intensity, MOVEMENT_PARAMS)
-                    st.divider()
-                    st.markdown("Reformado")
-                    is_remodeled = st.checkbox(
-                        "Reformado",
-                        value=st.query_params.get("reformado") == "sim",
-                        key="is_remodeled",
-                    )
-                    if is_remodeled:
-                        link["reformado"] = "sim"
-                    if is_remodeled:
-                        is_remodeled_filter = self.data["is_remodeled"] == True
-                    else:
-                        is_remodeled_filter = True
 
-                    st.divider()
-                    st.markdown(
-                        "Potencial de negociação",
+                    negotiation_level = st.pills(
+                        "Margem para negociar",
+                        options=list(NEGOTIATION_CHOICES),
+                        format_func=NEGOTIATION_CHOICES.get,
+                        default=(
+                            st.query_params.get("negociacao")
+                            if st.query_params.get("negociacao") in NEGOTIATION_PARAMS else ""
+                        ),
+                        required=True,
                         help=(
                             "Sinais de que o vendedor pode aceitar menos: tempo anunciado, "
                             "preço que já baixou, o mesmo imóvel em vários anúncios com "
@@ -613,34 +617,38 @@ class App:
                             "registradas no prédio ou no trecho da rua. Cada sinal soma "
                             "pontos; o histórico de preços começou em dezembro de 2026."
                         ),
-                    )
-                    negotiation_level = st.radio(
-                        "Potencial de negociação",
-                        options=list(NEGOTIATION_CHOICES),
-                        format_func=NEGOTIATION_CHOICES.get,
-                        index=list(NEGOTIATION_CHOICES).index(
-                            NEGOTIATION_PARAMS.get(st.query_params.get("negociacao"))
-                        ),
-                        horizontal=True,
-                        label_visibility="collapsed",
                         key="negotiation_level",
                     )
                     if negotiation_level:
-                        link["negociacao"] = {v: k for k, v in NEGOTIATION_PARAMS.items()}[
-                            negotiation_level]
+                        link["negociacao"] = negotiation_level
+                    negotiation_level = NEGOTIATION_PARAMS.get(negotiation_level)
+
+                    is_remodeled = st.toggle(
+                        "Só reformados",
+                        value=st.query_params.get("reformado") == "sim",
+                        key="is_remodeled",
+                    )
+                    if is_remodeled:
+                        link["reformado"] = "sim"
+                        is_remodeled_filter = self.data["is_remodeled"] == True
+                    else:
+                        is_remodeled_filter = True
 
                 user = current_user()
                 if user:
                     with st.expander(
                         "Meus anúncios", expanded=False, icon=":material/bookmark:"
                     ):
-                        only_saved = st.checkbox("Só os salvos", key="only_saved")
-                        hide_hidden = st.checkbox(
+                        only_saved = st.toggle("Só os salvos", key="only_saved")
+                        hide_hidden = st.toggle(
                             "Esconder os ocultados", value=True, key="hide_hidden"
                         )
-                        hide_seen = st.checkbox("Esconder os já vistos", key="hide_seen")
+                        hide_seen = st.toggle("Esconder os já vistos", key="hide_seen")
 
-                submit = st.form_submit_button("Filtrar anúncios", type="primary")
+                submit = st.form_submit_button(
+                    "Aplicar filtros", type="primary", icon=":material/tune:",
+                    width="stretch",
+                )
 
             # Filters apply on every run, so a link's filters show at once
             if submit:
@@ -662,7 +670,7 @@ class App:
                 keep &= data["neighborhood"].isin(neighborhood)
             if location_type:
                 keep &= data["location_type"].isin(location_type)
-            if number_bedrooms != bedroom_options[0]:
+            if number_bedrooms:
                 keep &= data["bedrooms"] >= number_bedrooms
             if price_per_area != ppa_high:
                 keep &= data["price_per_area"] <= price_per_area
@@ -688,145 +696,95 @@ class App:
                 if hide_seen:
                     keep &= ~data.index.isin(st.session_state.user_seen)
             self.filtered_data = data.loc[keep]
-            n_listings = len(self.filtered_data)
-            st.caption(f"{n_listings:,} anúncio{'s' if n_listings != 1 else ''}".replace(",", "."))
+
+    def create_context_switch(self):
+        """The city and buy/rent in use, and a way to change them"""
+        city, business_type = st.session_state.city, st.session_state.business_type
+        verb = "Comprar" if business_type == "SALE" else "Alugar"
+        with st.popover(f"{verb} em {city}", icon=":material/swap_horiz:", width="stretch"):
+            new_city = st.segmented_control(
+                "Cidade", options=list(CITY_PARAMS.values()), default=city,
+                required=True, width="stretch", key="switch_city",
+            )
+            new_business = st.segmented_control(
+                "Quero", options=["SALE", "RENTAL"], default=business_type, required=True,
+                format_func={"SALE": "Comprar", "RENTAL": "Alugar"}.get, width="stretch",
+                key="switch_business",
+            )
+            if st.button("Trocar", type="primary", width="stretch",
+                         disabled=(new_city, new_business) == (city, business_type)):
+                st.session_state.city = new_city
+                st.session_state.business_type = new_business
+                # A new city or business starts with no filters
+                st.query_params.from_dict({
+                    "cidade": {v: k for k, v in CITY_PARAMS.items()}[new_city],
+                    "negocio": {v: k for k, v in BUSINESS_PARAMS.items()}[new_business],
+                })
+                st.rerun()
 
     def create_listings_map(self):
-
         data = self.filtered_data
         if data.empty:
-            st.info("Nenhum anúncio com esses filtros.")
+            st.info("Nenhum imóvel com esses filtros. Tente afrouxar algum deles.",
+                    icon=":material/search_off:")
             return
 
-        custom_data = np.stack(
-            (
-                data["link"],
-                data["price"],
-                data["price_per_area"],
-                data["condo_fee"],
-                data["total_area_m2"],
-                data.index,
-            ),
-            axis=1,
-        )
-
-        hover_template = (
-            "<b>%{customdata[0]}</b> <br>"
-            + "<b>Preço   </b>               R$%{customdata[1]:,.0f}<br>"
-            + "<b>Preço por Área </b> R$/m<sup>2</sup> %{customdata[2]:,.2f} <br>"
-            + "<b>Condomínio </b>       R$ %{customdata[3]:,.2f} <br>"
-            + "<b>Área útil</b>      %{customdata[4]} m<sup>2</sup> <br>"
-            + "<extra></extra>"
-        )
-
-        marker_size = 1 / data["price_per_area"]
-        colour_low, colour_high = colour_range(self.city_price_per_area_distribution)
-
-        # Initializing Figure
-        fig = go.Figure()
-
-        fig.add_trace(
-            go.Scattermap(
-                lat=data["latitude"],
-                lon=data["longitude"],
-                mode="markers",
-                name="All listings",
-                customdata=custom_data,
-                hovertemplate=hover_template,
-                showlegend=False,
-                marker=go.scattermap.Marker(
-                    allowoverlap=True,
-                    size=marker_size,
-                    sizemin=6,
-                    symbol="circle",
-                    colorscale="Jet",
-                    color=(
-                        (data["price_per_area"] // 100) * 100
-                        # Read from the session: the App is rebuilt on every
-                        # rerun, so an attribute would always be unset here
-                        if st.session_state.business_type == "SALE"
-                        else (data["price_per_area"] // 10) * 10
-                    ),
-                    cmin=colour_low,
-                    cmax=colour_high,
-                    opacity=1,
-                ),
+        is_sale = st.session_state.business_type == "SALE"
+        tiers = data["below_median_pct"].map(deal_tier)
+        hover = (
+            "<b>" + data["price"].map(format_brl) + ("" if is_sale else " /mês") + "</b><br>"
+            + data["neighborhood"].astype(str) + " · "
+            + data["total_area_m2"].map(lambda a: f"{a:.0f} m²") + " · "
+            + data["bedrooms"].map(bedrooms_text) + "<br>"
+            + data["below_median_pct"].map(
+                lambda p: f"{p:.0f}% abaixo da mediana do bairro" if pd.notna(p) and p > 0 else ""
             )
         )
+
+        fig = go.Figure()
+        # One trace per tier, best last so its dots sit on top; the legend
+        # then names exactly the colours on the map
+        for _, name, colour in DEAL_TIERS:
+            tier = data[tiers == name]
+            fig.add_trace(
+                go.Scattermap(
+                    lat=tier["latitude"],
+                    lon=tier["longitude"],
+                    mode="markers",
+                    name=DEAL_TIER_LEGEND[name],
+                    customdata=np.stack((hover[tier.index], tier.index), axis=1)
+                    if len(tier) else None,
+                    hovertemplate="%{customdata[0]}<extra></extra>",
+                    marker=go.scattermap.Marker(size=11, color=colour, opacity=0.9),
+                    unselected=dict(marker=dict(opacity=0.25)),
+                    selected=dict(marker=dict(size=18, opacity=1)),
+                )
+            )
 
         fig.update_layout(
             hovermode="closest",
             hoverdistance=30,
-            hoverlabel_align="left",
-            hoverlabel=dict(font_size=12, font_family="Aptos", bordercolor="silver"),
+            hoverlabel=dict(
+                bgcolor="white", bordercolor="#dfe7e4", align="left",
+                font=dict(size=13, family="Inter, sans-serif", color="#1d2b2a"),
+            ),
             autosize=True,
             margin=dict(l=0, r=0, t=0, b=0),
             legend=dict(
-                yanchor="top", y=0.99, xanchor="right", x=0.95, bgcolor="White"
+                title=dict(text="Desconto vs. bairro", font=dict(size=11, color="#55625f")),
+                # Top right: a folded sidebar's button sits top left
+                yanchor="top", y=0.98, xanchor="right", x=0.98,
+                bgcolor="rgba(255,255,255,0.92)", bordercolor="#dfe7e4", borderwidth=1,
+                font=dict(size=12, family="Inter, sans-serif", color="#1d2b2a"),
+                itemclick="toggleothers", traceorder="reversed",
             ),
-            legend_title_text="Custo-benefício",
             showlegend=True,
             map=dict(
                 style=MAP_STYLE,
-                bearing=0,
-                center=dict(
-                    lat=data["latitude"].median(), lon=data["longitude"].median()
-                ),
-                pitch=0,
+                center=dict(lat=data["latitude"].median(), lon=data["longitude"].median()),
                 zoom=12.5,
             ),
         )
-
-        # Add a customized legend item with a filled circle
-        fig.add_trace(
-            go.Scatter(
-                x=[None],  # No actual data
-                y=[None],  # No actual data
-                mode="markers",  # Marker mode to display as circle
-                name="Excelente",  # Custom name in legend
-                marker=dict(
-                    size=10,  # Size of the circle
-                    color="blue",  # Fill color of the circle
-                    symbol="circle",  # Use 'circle' symbol for a filled circle
-                ),
-                showlegend=True,
-            )
-        )
-
-        # Add a customized legend item with a filled circle
-        fig.add_trace(
-            go.Scatter(
-                x=[None],  # No actual data
-                y=[None],  # No actual data
-                mode="markers",  # Marker mode to display as circle
-                name="Ótimo",  # Custom name in legend
-                marker=dict(
-                    size=10,  # Size of the circle
-                    color="green",  # Fill color of the circle
-                    symbol="circle",  # Use 'circle' symbol for a filled circle
-                ),
-                showlegend=True,
-            )
-        )
-        # Add a customized legend item with a filled circle
-        fig.add_trace(
-            go.Scatter(
-                x=[None],  # No actual data
-                y=[None],  # No actual data
-                mode="markers",  # Marker mode to display as circle
-                name="Bom",  # Custom name in legend
-                marker=dict(
-                    size=10,  # Size of the circle
-                    color="red",  # Fill color of the circle
-                    symbol="circle",  # Use 'circle' symbol for a filled circle
-                ),
-                showlegend=True,
-            )
-        )
-
-        fig.update_yaxes(showgrid=False, visible=False, showticklabels=False)
-        fig.update_xaxes(showgrid=False, visible=False, showticklabels=False)
-
         # Clicking a listing reruns the map's fragment with it selected
         event = st.plotly_chart(
             fig,
@@ -836,16 +794,10 @@ class App:
             selection_mode="points",
             key="listings_map",
         )
-        points = [
-            point for point in event.selection.points
-            # Trace 0 holds the listings; the others only draw the legend
-            if point.get("curve_number") == 0 and point.get("customdata")
-        ]
-        st.session_state.selected_listing = points[0]["customdata"][5] if points else None
+        points = [point for point in event.selection.points if point.get("customdata")]
+        st.session_state.selected_listing = points[0]["customdata"][1] if points else None
         if st.session_state.selected_listing is not None:
             note_seen(st.session_state.selected_listing)
-
-        return
 
     def create_listing_cards(self):
         """
@@ -865,7 +817,14 @@ class App:
         insights = get_registry_insights(
             tuple(sorted(shown)), st.session_state.business_type, st.session_state.city
         )
-        st.markdown(f"**Melhores negócios** · {len(best)} de {len(data)}")
+        st.markdown(
+            f'<div class="cards-header"><h3>Melhores negócios</h3>'
+            f"<p>{format_count(len(data))} imóve{'l' if len(data) == 1 else 'is'} · "
+            + (f"os {len(best)} maiores descontos" if len(best) < len(data)
+               else "do maior desconto ao menor")
+            + "</p></div>",
+            unsafe_allow_html=True,
+        )
         # A new key when the map selection changes builds the box afresh, so
         # it starts at the top where the selected card is; otherwise it would
         # keep its scroll and the card could be out of view
@@ -874,56 +833,82 @@ class App:
             key += "_" + re.sub(r"[^A-Za-z0-9_-]", "-", str(selected_id))
         with st.container(height=CARDS_HEIGHT, border=False, key=key):
             if selected is not None:
-                st.caption("Selecionado no mapa")
                 self.create_listing_card(selected, insights.get(selected_id), highlighted=True)
-                st.divider()
             for listing_id, listing in best.iterrows():
                 self.create_listing_card(listing, insights.get(listing_id))
 
     def create_listing_card(self, listing, insight=None, highlighted=False):
         """
-        One listing's card: photo, price, how good a deal, details, what the
-        city's registered sales say (São Paulo), link.
+        One listing's card: photo with its discount, price, where and what it
+        is, its signs (negotiation, registered sales), why it is a good deal,
+        and what to do with it.
         """
         is_sale = st.session_state.business_type == "SALE"
         with st.container(border=True, key="selected_card" if highlighted else None):
-            if isinstance(listing["photo_url"], str):
-                # ZAP refuses photos asked for from other sites, so the
-                # browser must not say which page the picture is for
-                st.markdown(
-                    f'<img class="listing-photo" src="{html.escape(card_photo_url(listing["photo_url"]))}"'
-                    ' referrerpolicy="no-referrer" loading="lazy" alt="">',
-                    unsafe_allow_html=True,
+            st.markdown(
+                card_header_html(
+                    listing, insight, is_sale,
+                    seen=listing.name in st.session_state.get("user_seen", ()),
+                    highlighted=highlighted,
+                ),
+                unsafe_allow_html=True,
+            )
+            self.create_deal_details(listing, insight)
+            self.create_card_actions(listing)
+
+    def create_deal_details(self, listing, insight):
+        """Why the listing is a good deal: the numbers behind its labels"""
+        with st.expander("Por que é um bom negócio?", icon=":material/insights:"):
+            lines = []
+            median = listing.get("neighborhood_median_price_per_area")
+            if pd.notna(median):
+                lines.append(
+                    f"**{format_brl(listing['price_per_area'])}/m²**, contra "
+                    f"{format_brl(median)}/m² na mediana de {listing['neighborhood']}."
                 )
-            price = format_brl(listing["price"])
-            st.markdown(f"#### {price}{'' if is_sale else ' /mês'}")
-            below = listing["below_median_pct"]
-            if pd.notna(below) and below > 0:
-                st.badge(
-                    f"{below:.0f}% abaixo da mediana do bairro",
-                    icon=":material/trending_down:",
-                    color="green",
-                )
-            details = [
-                listing["neighborhood"],
-                f"{listing['total_area_m2']:.0f} m²",
-                f"{listing['bedrooms']:.0f} quarto{'s' if listing['bedrooms'] != 1 else ''}",
-                f"{format_brl(listing['price_per_area'])}/m²",
-            ]
-            st.caption(" · ".join(details))
-            self.create_negotiation_badge(listing)
-            self.create_user_actions(listing)
+            reasons = listing.get("negotiation_reasons")
+            if isinstance(reasons, (list, tuple)) and len(reasons):
+                lines.append("**Sinais de negociação**\n" + "\n".join(f"- {r}" for r in reasons))
+            st.markdown("\n\n".join(lines))
             if insight is not None:
                 self.create_registry_insight(insight)
+
+    def create_card_actions(self, listing):
+        """See the ad; save and hide (signed in); more: other portal, report"""
+        listing_id = listing.name
+        with st.container(horizontal=True, gap="small", vertical_alignment="center",
+                          wrap=False):
             if isinstance(listing["url"], str):
                 portal = PORTAL_NAMES.get(listing["source"], "ZAP")
-                st.link_button(f"Ver no {portal}", listing["url"], width="stretch")
-            if isinstance(listing["twin_url"], str):
-                twin_portal = PORTAL_NAMES.get(listing["twin_source"], "outro portal")
                 st.link_button(
-                    f"Também no {twin_portal}", listing["twin_url"], width="stretch"
+                    "Ver anúncio", listing["url"], type="primary", width="stretch",
+                    help=f"Abre o anúncio no {portal}",
                 )
-            with st.popover("Reportar problema", icon=":material/flag:", width="stretch"):
+            if st.session_state.get("user_id"):
+                mark = st.session_state.user_marks.get(listing_id)
+                saved, hidden = mark == users.SAVED, mark == users.HIDDEN
+                st.button(
+                    "", icon=":material/bookmark_added:" if saved else ":material/bookmark_add:",
+                    key=f"save_{listing_id}", type="primary" if saved else "secondary",
+                    help="Tirar dos salvos" if saved else "Salvar",
+                    on_click=mark_listing, args=(listing_id, None if saved else users.SAVED),
+                )
+                st.button(
+                    "", icon=":material/visibility:" if hidden else ":material/visibility_off:",
+                    key=f"hide_{listing_id}",
+                    help="Mostrar de novo" if hidden else "Ocultar dos resultados",
+                    on_click=mark_listing, args=(listing_id, None if hidden else users.HIDDEN),
+                )
+            with st.popover("", icon=":material/more_horiz:", help="Mais"):
+                if isinstance(listing["twin_url"], str):
+                    twin_portal = PORTAL_NAMES.get(listing["twin_source"], "outro portal")
+                    twin_price = listing.get("twin_price")
+                    label = f"Também no {twin_portal}"
+                    if pd.notna(twin_price):
+                        label += f" por {format_brl(twin_price)}"
+                    st.link_button(label, listing["twin_url"], icon=":material/open_in_new:",
+                                   width="stretch")
+                st.markdown("**Reportar um problema**")
                 self.create_report_form(listing)
 
     def create_account_section(self):
@@ -933,15 +918,17 @@ class App:
         user = current_user()
         if user is None:
             st.button(
-                "Entrar com Google", icon=":material/login:", on_click=st.login,
+                "Entrar com Google", icon=":material/account_circle:", on_click=st.login,
                 args=("google",), width="stretch",
                 help="Salve e esconda anúncios, veja quais já abriu e guarde suas buscas.",
             )
             return
         first_name = (user["name"] or user["email"]).split()[0]
-        left, right = st.columns([0.65, 0.35], vertical_alignment="center")
-        left.caption(f"Olá, {first_name}")
-        right.button("Sair", on_click=st.logout, key="logout", width="stretch")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f'<p class="account-name">Olá, {html.escape(first_name)}</p>',
+                        unsafe_allow_html=True, width="stretch")
+            st.button("Sair", icon=":material/logout:", on_click=st.logout, key="logout",
+                      type="tertiary")
         self.create_saved_searches()
 
     def create_saved_searches(self):
@@ -989,46 +976,8 @@ class App:
             users.delete_search(conn, st.session_state.user_id, search_id)
             st.session_state.user_searches = users.saved_searches(conn, st.session_state.user_id)
 
-    def create_user_actions(self, listing):
-        """Save and hide buttons, and whether it was seen, for a signed-in user"""
-        if not st.session_state.get("user_id"):
-            return
-        listing_id = listing.name
-        mark = st.session_state.user_marks.get(listing_id)
-        if listing_id in st.session_state.user_seen:
-            st.badge("Já visto", icon=":material/visibility:", color="gray")
-        save_col, hide_col = st.columns(2)
-        saved = mark == users.SAVED
-        save_col.button(
-            "Salvo" if saved else "Salvar",
-            icon=":material/bookmark_added:" if saved else ":material/bookmark_add:",
-            key=f"save_{listing_id}", width="stretch",
-            type="primary" if saved else "secondary",
-            on_click=mark_listing, args=(listing_id, None if saved else users.SAVED),
-        )
-        hidden = mark == users.HIDDEN
-        hide_col.button(
-            "Mostrar" if hidden else "Ocultar",
-            icon=":material/visibility:" if hidden else ":material/visibility_off:",
-            key=f"hide_{listing_id}", width="stretch",
-            on_click=mark_listing, args=(listing_id, None if hidden else users.HIDDEN),
-            help=None if hidden else "Some dos resultados (veja em Meus anúncios)",
-        )
-
-    def create_negotiation_badge(self, listing):
-        """The listing's negotiation potential, with its reasons"""
-        level = listing.get("negotiation_level")
-        if not isinstance(level, str):
-            return
-        st.badge(
-            f"Potencial de negociação {level.lower()}",
-            icon=":material/handshake:",
-            color="violet" if level == negotiation.HIGH else "blue",
-        )
-        st.caption(" · ".join(listing["negotiation_reasons"]))
-
     def create_registry_insight(self, insight):
-        """The listing's building or stretch of street in the city's registered sales"""
+        """The building's or street stretch's registered sales, inside a card's details"""
         source = (
             "Fonte: ITBI da Prefeitura de São Paulo, vendas de imóveis residenciais "
             "declaradas pelos compradores. A área do registro é a área construída do "
@@ -1040,18 +989,14 @@ class App:
                 f"anunciada: multiplicado por {insight.factor:.2f}, quanto a área construída "
                 "costuma superar a área anunciada no bairro."
             )
-        badge = registry.gap_badge(insight)
-        if badge:
-            text_, colour = badge
-            st.badge(text_, icon=":material/account_balance:", color=colour)
-        st.caption(registry.summary_line(insight), help=source)
+        st.markdown("**Vendas registradas na Prefeitura**")
+        lines = [registry.summary_line(insight)]
         building = registry.building_line(insight)
         if building:
-            st.caption(building)
-        lines = registry.recent_sales_lines(insight)
-        if lines:
-            with st.expander("Últimas vendas registradas"):
-                st.markdown("\n".join(f"- {line}" for line in lines))
+            lines.append(building)
+        lines.extend(f"Venda em {line}" for line in registry.recent_sales_lines(insight))
+        st.markdown("\n".join(f"- {line}" for line in lines))
+        st.caption(source)
 
     def create_report_form(self, listing):
         """Report a listing as fraud or wrong; the first report emails the owner."""
@@ -1140,6 +1085,77 @@ class App:
             self.create_listing_cards()
 
 
+def icon(name):
+    """A Material icon inside the cards' own HTML"""
+    return f'<span class="bk-icon">{name}</span>'
+
+
+def card_header_html(listing, insight, is_sale, seen=False, highlighted=False):
+    """
+    A card's top: photo with the discount on it, price, where and what it
+    is, and labels for its signs. HTML, so labels wrap instead of being cut.
+    """
+    esc = html.escape
+    below = listing.get("below_median_pct")
+    deal = (
+        f'<span class="bk-deal">{icon("trending_down")}{below:.0f}% abaixo do bairro</span>'
+        if pd.notna(below) and below > 0 else ""
+    )
+    flags = []
+    if highlighted:
+        flags.append(f'<span class="bk-flag bk-flag-selected">{icon("location_on")}Selecionado no mapa</span>')
+    if seen:
+        flags.append(f'<span class="bk-flag">{icon("visibility")}Já visto</span>')
+    flags_html = f'<div class="bk-flags">{"".join(flags)}</div>' if flags else ""
+    if isinstance(listing.get("photo_url"), str):
+        # ZAP refuses photos asked for from other sites, so the browser must
+        # not say which page the picture is for
+        photo = (
+            f'<img src="{esc(card_photo_url(listing["photo_url"]))}" '
+            'referrerpolicy="no-referrer" loading="lazy" alt="">'
+        )
+    else:
+        photo = f'<div class="bk-no-photo">{icon("home")}</div>'
+
+    kind = "Casa" if listing.get("unit_type") in UNIT_TYPE_FAMILIES["HOME"] else "Apartamento"
+    street = listing.get("street_address")
+    where = esc(str(listing["neighborhood"]))
+    if isinstance(street, str) and street:
+        where += f' · <span class="bk-street">{esc(street)}</span>'
+    # Each fact stays on one line; only the dots between them may break
+    facts = " · ".join(fact.replace(" ", "\u00a0") for fact in [
+        kind,
+        f"{listing['total_area_m2']:.0f} m²",
+        bedrooms_text(listing["bedrooms"]),
+        f"{format_brl(listing['price_per_area'])}/m²",
+    ])
+
+    chips = []
+    level = listing.get("negotiation_level")
+    if isinstance(level, str):
+        tone = "violet" if level == negotiation.HIGH else "blue"
+        word = "alta" if level == negotiation.HIGH else "média"
+        chips.append(f'<span class="bk-chip bk-{tone}">{icon("handshake")}Margem para negociar {word}</span>')
+    if insight is not None:
+        badge = registry.gap_badge(insight)
+        if badge:
+            text_, tone = badge
+            chips.append(f'<span class="bk-chip bk-{tone}">{icon("account_balance")}{esc(text_)}</span>')
+    if listing.get("is_remodeled") is True:
+        chips.append(f'<span class="bk-chip bk-gray">{icon("format_paint")}Reformado</span>')
+    chips_html = f'<div class="bk-chips">{"".join(chips)}</div>' if chips else ""
+
+    return (
+        f'<div class="bk-card">'
+        f'<div class="bk-photo">{photo}{deal}{flags_html}</div>'
+        f'<div class="bk-price">{format_brl(listing["price"])}'
+        f'{"" if is_sale else "<small> /mês</small>"}</div>'
+        f'<div class="bk-where">{where}</div>'
+        f'<div class="bk-facts">{facts}</div>'
+        f"{chips_html}</div>"
+    )
+
+
 def card_photo_url(url):
     """
     The photo cropped to the card's 3:2 frame. Older rows asked ZAP to fit
@@ -1166,7 +1182,8 @@ class AppFormater:
             layout="wide",
             page_icon="🏘️",
             page_title="Buskasa",
-            initial_sidebar_state="expanded",
+            # Open on a computer, folded on a phone so the map shows first
+            initial_sidebar_state="auto",
             menu_items={
                 "Get help": "https://www.linkedin.com/in/pedro-figueiredo-77377872/",
             },

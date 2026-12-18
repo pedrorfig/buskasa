@@ -6,6 +6,8 @@ load_dotenv()
 
 app_formater = AppFormater()
 app_formater.format_page()
+# The look applies to every page, the welcome dialog included
+app_formater.format_app_layout()
 # Initialize app visualization
 app = App()
 
@@ -22,4 +24,3 @@ if (st.session_state.business_type is not None) and (st.session_state.city is no
         app.get_listings()
         app.create_side_bar_with_filters()
         app.load_listings_map()
-        app_formater.format_app_layout()
