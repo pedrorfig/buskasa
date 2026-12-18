@@ -2,6 +2,7 @@ import html
 import logging
 import math
 import os
+import re
 
 import numpy as np
 import pandas as pd
@@ -865,7 +866,13 @@ class App:
             tuple(sorted(shown)), st.session_state.business_type, st.session_state.city
         )
         st.markdown(f"**Melhores negócios** · {len(best)} de {len(data)}")
-        with st.container(height=CARDS_HEIGHT, border=False, key="listing_cards"):
+        # A new key when the map selection changes builds the box afresh, so
+        # it starts at the top where the selected card is; otherwise it would
+        # keep its scroll and the card could be out of view
+        key = "listing_cards"
+        if selected is not None:
+            key += "_" + re.sub(r"[^A-Za-z0-9_-]", "-", str(selected_id))
+        with st.container(height=CARDS_HEIGHT, border=False, key=key):
             if selected is not None:
                 st.caption("Selecionado no mapa")
                 self.create_listing_card(selected, insights.get(selected_id), highlighted=True)

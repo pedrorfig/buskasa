@@ -41,7 +41,7 @@ div[data-testid="stForm"] {
     padding-top: 5px;
 }
 /* Listing cards beside the map: keep them off the window's edge */
-.st-key-listing_cards {
+[class*="st-key-listing_cards"] {
     padding-right: 0.75rem;
 }
 
@@ -59,10 +59,10 @@ div[data-testid="stForm"] {
 
 /* Phones, tablets and narrow windows: cards under the map, not beside it */
 @media (max-width: 1000px), (hover: none) and (pointer: coarse) {
-    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) {
+    div[data-testid="stHorizontalBlock"]:has([class*="st-key-listing_cards"]) {
         flex-direction: column;
     }
-    div[data-testid="stHorizontalBlock"]:has(.st-key-listing_cards) > div[data-testid="stColumn"] {
+    div[data-testid="stHorizontalBlock"]:has([class*="st-key-listing_cards"]) > div[data-testid="stColumn"] {
         width: 100% !important;
         flex: 1 1 100% !important;
     }
@@ -76,19 +76,19 @@ div[data-testid="stForm"] {
         flex: 0 0 65vh;
     }
     /* The cards scroll with the page instead of in a box of their own */
-    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > .st-key-listing_cards) {
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [class*="st-key-listing_cards"]) {
         height: auto !important;
         max-height: none !important;
         overflow: visible !important;
     }
     /* As many cards per row as fit, at least 260px wide each */
-    .st-key-listing_cards {
+    [class*="st-key-listing_cards"] {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
         padding: 0 0.75rem;
     }
     /* "Selecionado no mapa" and the line under that card take a whole row */
-    .st-key-listing_cards > div[data-testid="stElementContainer"] {
+    [class*="st-key-listing_cards"] > div[data-testid="stElementContainer"] {
         grid-column: 1 / -1;
     }
 }
