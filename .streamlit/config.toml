@@ -1,5 +1,35 @@
 [theme]
-base='light'
+base = "light"
+# Buskasa teal: buttons, links, sliders and the selected listing
+primaryColor = "#127a64"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f6f5"
+textColor = "#1d2b2a"
+linkColor = "#127a64"
+linkUnderline = false
+borderColor = "#dfe7e4"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "0.65rem"
+buttonRadius = "0.65rem"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "Plus Jakarta Sans:https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&display=swap, sans-serif"
+headingFontWeights = [800, 700, 700, 600, 600, 600]
+greenColor = "#127a64"
+greenBackgroundColor = "#e3f3ee"
+greenTextColor = "#0c5a4b"
+orangeColor = "#d9622b"
+orangeBackgroundColor = "#fcebdf"
+orangeTextColor = "#9a3f14"
+violetColor = "#6b4fd8"
+violetBackgroundColor = "#efebfd"
+violetTextColor = "#4f37b0"
+grayBackgroundColor = "#eef1f0"
+grayTextColor = "#55625f"
+
+[theme.sidebar]
+backgroundColor = "#f5f8f7"
+secondaryBackgroundColor = "#ffffff"
 
 [client]
 showErrorDetails = false
