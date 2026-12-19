@@ -371,6 +371,50 @@ def send_test(db, smtp_factory=None):
             "listings": sum(len(found) for _, found in sections)}
 
 
+def check_gmail():
+    """
+    Sign in to Gmail on both its ports, step by step, and report how far
+    each got with Gmail's own replies (they never hold the password). Sends
+    nothing. Returns [(port, step reached, outcome)].
+    """
+    sender, password = gmail_credentials()
+    if not sender:
+        return [(None, "secrets", "GMAIL_USER or GMAIL_APP_PASSWORD is not set")]
+    found = [(None, "secrets", "user has "
+              f"{'an @' if '@' in sender else 'no @'}, ascii {sender.isascii()}; "
+              f"password has {len(password)} characters, letters only "
+              f"{password.isalpha()}")]
+    for port in (465, 587):
+        step, smtp = "connecting", None
+        try:
+            if port == 465:
+                smtp = smtplib.SMTP_SSL(SMTP_HOST, port, timeout=30,
+                                        context=ssl.create_default_context())
+            else:
+                smtp = smtplib.SMTP(SMTP_HOST, port, timeout=30)
+                step = "starting TLS"
+                smtp.starttls(context=ssl.create_default_context())
+            step = "greeting"
+            code, _ = smtp.ehlo()
+            auth = smtp.esmtp_features.get("auth", "none")
+            step = f"signing in (greeting {code}, sign-in methods: {auth})"
+            smtp.login(sender, password)
+            found.append((port, step, "signed in"))
+        except Exception as error:
+            reply = getattr(error, "smtp_error", b"")
+            reply = reply.decode(errors="replace") if isinstance(reply, bytes) else str(reply)
+            detail = str(error) if isinstance(error, smtplib.SMTPServerDisconnected) else reply
+            found.append((port, step, f"{type(error).__name__} "
+                          f"{getattr(error, 'smtp_code', '')} {detail}".strip()))
+        finally:
+            if smtp is not None:
+                try:
+                    smtp.quit()
+                except Exception:
+                    pass
+    return found
+
+
 def default_smtp():
     return smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(),
                             timeout=30)
@@ -389,6 +433,8 @@ def main():
                         help="Send one sample email to GMAIL_USER itself, change nothing")
     args = parser.parse_args()
     if args.test:
+        for port, step, outcome in check_gmail():
+            print(f"::notice::Gmail port {port}, {step}: {outcome}")
         try:
             print(json.dumps(send_test(db_manager)))
         except SystemExit as error:
