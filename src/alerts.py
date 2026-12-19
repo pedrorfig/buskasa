@@ -340,8 +340,20 @@ def send_test(db, smtp_factory=None):
     try:
         smtp.login(sender, password)
         smtp.send_message(message(sender, user, subject, body, plain))
+    except smtplib.SMTPAuthenticationError as error:
+        raise SystemExit(
+            f"Gmail refused the sign-in ({error.smtp_code}): check GMAIL_USER is the full "
+            "address and GMAIL_APP_PASSWORD is an app password of that account (16 letters, "
+            "2-step verification on), not the account's own password"
+        ) from None
+    except smtplib.SMTPException as error:
+        raise SystemExit(f"Gmail did not send the email: {type(error).__name__} "
+                         f"{getattr(error, 'smtp_code', '')}") from None
     finally:
-        smtp.quit()
+        try:
+            smtp.quit()
+        except smtplib.SMTPException:
+            pass
     return {"test_emails": 1, "searches_shown": len(sections),
             "listings": sum(len(found) for _, found in sections)}
 
