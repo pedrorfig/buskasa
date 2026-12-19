@@ -6,6 +6,7 @@ street, comparing the asking price, and the words shown.
 The fetch test reads the real tables, so like test_database.py it only runs
 against a throwaway Postgres (BUSKASA_TEST_DB=1 and DB_*).
 """
+import json
 import os
 from datetime import date
 from pathlib import Path
@@ -226,6 +227,39 @@ def test_fetch_reads_buildings_stretches_and_factors():
     insight = registry.insights(rows, buildings, stretches, factors, True)
     assert insight["id0"].recent_sales[0]["price"] == 850000
     assert insight["id0"].gap_pct == 0
+
+
+@needs_db
+def test_refresh_reads_what_a_one_plan_building_needs():
+    """The stored gap of a building's usual flat is by price, as on the card"""
+    with database.db_manager.get_transaction() as conn:
+        conn.exec_driver_sql(SCHEMA.read_text())
+        for migration in MIGRATIONS:
+            conn.exec_driver_sql(migration.read_text())
+        conn.execute(text("""
+            INSERT INTO ref_itbi_buildings (city, street_key, street_number, street_name, zip_code,
+                unit_type, n_sales, median_price, median_built_area, median_price_per_built_area,
+                first_sale_date, last_sale_date, recent_sales, content_hash)
+            VALUES ('São Paulo', 'RICARDO JAFET', 406, 'AV DR RICARDO JAFET', '04260000',
+                'APARTMENT', 4, 388000, 97, 4000, '2025-02-20', '2026-08-03', CAST(:sales AS jsonb), 'h')
+        """), {"sales": json.dumps(ONE_PLAN_SALES)})
+        conn.execute(text("""
+            INSERT INTO ref_itbi_area_factors (city, neighborhood, unit_type, factor, n_buildings)
+            VALUES ('São Paulo', 'Ipiranga', 'APARTMENT', 1.55, 100)
+        """))
+        conn.execute(text("""
+            INSERT INTO fact_listings (listing_id, city, neighborhood, business_type, unit_type,
+                price, total_area_m2, price_per_area, street_address, street_number,
+                street_number_is_estimated, zip_code, is_active)
+            VALUES ('ipiranga', 'São Paulo', 'Ipiranga', 'SALE', 'APARTMENT', 390000, 85, 4588.24,
+                'Avenida Doutor Ricardo Jafet', 406, false, '04260-000', true)
+        """))
+    database._reflect_table.cache_clear()
+    assert registry.refresh_listing_gaps(database.db_manager)["written"] == 1
+    with database.db_manager.get_connection() as conn:
+        gap = conn.execute(text(
+            "SELECT gap_pct FROM fact_listing_registry WHERE listing_id = 'ipiranga'")).scalar()
+    assert gap == 1
 
 
 def test_listing_gaps_keep_only_comparable_sales():

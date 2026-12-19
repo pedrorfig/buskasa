@@ -293,8 +293,10 @@ def refresh_listing_gaps(db):
     """
     with db.get_connection() as conn:
         listings = pd.read_sql(text("""
-            SELECT listing_id, neighborhood, unit_type, price_per_area, street_address,
-                street_number, street_number_is_estimated, zip_code
+            -- Price and area too: a building's usual flat is compared by its
+            -- price (see same_plan)
+            SELECT listing_id, neighborhood, unit_type, price, total_area_m2, price_per_area,
+                street_address, street_number, street_number_is_estimated, zip_code
             FROM fact_listings
             WHERE is_active AND city = :city AND business_type = 'SALE' AND price_per_area > 0
         """), conn, params={"city": CITY}, index_col="listing_id")
