@@ -231,7 +231,7 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
     next run. Returns counts, never listing details (the logs are public).
     """
     now = now or datetime.now(timezone.utc)
-    sender, password = os.getenv("GMAIL_USER"), os.getenv("GMAIL_APP_PASSWORD")
+    sender, password = gmail_credentials()
     if not dry_run and not (sender and password):
         logger.warning("GMAIL_USER or GMAIL_APP_PASSWORD not set: no alerts sent")
         return {"searches": 0, "emails": 0, "skipped": "not configured"}
@@ -298,6 +298,17 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
     return counts
 
 
+def gmail_credentials():
+    """
+    GMAIL_USER and GMAIL_APP_PASSWORD, without what pasting them may add:
+    spaces and line ends around them, and the spaces Google shows inside an
+    app password. (None, None) when either is missing.
+    """
+    sender = (os.getenv("GMAIL_USER") or "").strip()
+    password = "".join((os.getenv("GMAIL_APP_PASSWORD") or "").split())
+    return (sender, password) if sender and password else (None, None)
+
+
 # The stop link of a test email names no user, so clicking it changes nothing
 TEST_TOKEN = "00000000-0000-0000-0000-000000000000"
 
@@ -308,7 +319,7 @@ def send_test(db, smtp_factory=None):
     an alert, from the newest saved search's deals of the past week (alerts
     on or off). Nothing is marked as sent. Returns counts only.
     """
-    sender, password = os.getenv("GMAIL_USER"), os.getenv("GMAIL_APP_PASSWORD")
+    sender, password = gmail_credentials()
     if not (sender and password):
         raise SystemExit("GMAIL_USER or GMAIL_APP_PASSWORD is not set")
     with db.get_connection() as conn:
@@ -337,8 +348,10 @@ def send_test(db, smtp_factory=None):
         plain = "Os segredos do Gmail funcionam: este e-mail foi enviado pelo GitHub Actions."
         body = f"<p>{html.escape(plain)}</p>"
     smtp = (smtp_factory or default_smtp)()
+    step = "signing in"
     try:
         smtp.login(sender, password)
+        step = "sending"
         smtp.send_message(message(sender, user, subject, body, plain))
     except smtplib.SMTPAuthenticationError as error:
         raise SystemExit(
@@ -347,7 +360,7 @@ def send_test(db, smtp_factory=None):
             "2-step verification on), not the account's own password"
         ) from None
     except smtplib.SMTPException as error:
-        raise SystemExit(f"Gmail did not send the email: {type(error).__name__} "
+        raise SystemExit(f"Gmail stopped while {step}: {type(error).__name__} "
                          f"{getattr(error, 'smtp_code', '')}") from None
     finally:
         try:

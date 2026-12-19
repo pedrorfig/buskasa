@@ -214,3 +214,11 @@ def test_a_test_email_goes_to_the_sender_only_and_marks_nothing(db):
     assert smtp.sent[0]["Subject"].startswith("[Teste]")
     assert alerts.TEST_TOKEN in smtp.sent[0]["List-Unsubscribe"]
     assert all(at is None for at in notified(db).values())
+
+
+def test_pasted_secrets_are_cleaned(monkeypatch):
+    monkeypatch.setenv("GMAIL_USER", " buskasa@example.com\n")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop\n")
+    assert alerts.gmail_credentials() == ("buskasa@example.com", "abcdefghijklmnop")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "  ")
+    assert alerts.gmail_credentials() == (None, None)

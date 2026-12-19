@@ -2,7 +2,7 @@ name: Test alert email
 
 # Checks the Gmail secrets: sends one sample alert, built from the newest
 # saved search's deals of the past week, to GMAIL_USER itself. Marks nothing
-# as sent and emails no user. (Run 3)
+# as sent and emails no user. (Run 4)
 on:
   workflow_dispatch:
   push:
