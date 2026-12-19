@@ -376,7 +376,14 @@ def main():
                         help="Send one sample email to GMAIL_USER itself, change nothing")
     args = parser.parse_args()
     if args.test:
-        print(json.dumps(send_test(db_manager)))
+        try:
+            print(json.dumps(send_test(db_manager)))
+        except SystemExit as error:
+            print(f"::error::{error}")  # shown on the GitHub run's page
+            raise
+        except Exception as error:  # the type only: a message could name a host
+            print(f"::error::The test email failed: {type(error).__name__}")
+            raise SystemExit(1) from None
         return
     counts = run(db_manager, dry_run=args.dry_run)
     print(json.dumps(counts))
