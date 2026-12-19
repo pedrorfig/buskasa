@@ -17,6 +17,12 @@ if review_token:
     app.create_review_page(review_token)
     st.stop()
 
+# An alert email's stop link turns that user's alerts off
+stop_token = st.query_params.get("parar_alertas")
+if stop_token:
+    app.create_stop_alerts_page(stop_token)
+    st.stop()
+
 app.create_login_modal()
 
 if (st.session_state.business_type is not None) and (st.session_state.city is not None):

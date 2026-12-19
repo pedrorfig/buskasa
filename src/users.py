@@ -7,6 +7,7 @@ Every function takes an open connection, so the app decides the
 transaction and the tests can use their own database.
 """
 import json
+import uuid
 
 from sqlalchemy import text
 
@@ -67,19 +68,20 @@ def record_seen(conn, user_id, listing_id):
 
 
 def saved_searches(conn, user_id):
-    """[{search_id, name, params}], newest first"""
+    """[{search_id, name, params, notify}], newest first"""
     rows = conn.execute(text("""
-        SELECT search_id, name, params FROM user_saved_searches
+        SELECT search_id, name, params, notify FROM user_saved_searches
         WHERE user_id = :user_id ORDER BY created_at DESC, search_id DESC
     """), {"user_id": user_id}).mappings()
     return [dict(row) for row in rows]
 
 
-def save_search(conn, user_id, name, params):
+def save_search(conn, user_id, name, params, notify=True):
     """
     Keep the search's link parameters under a name; the same name again
     replaces it. Returns False when the user already has the most searches
-    allowed and this is a new name.
+    allowed and this is a new name. With notify, its new listings are
+    emailed after each weekly run (see src/alerts.py).
     """
     name = " ".join(name.split())[:MAX_NAME_LENGTH]
     if not name:
@@ -91,10 +93,12 @@ def save_search(conn, user_id, name, params):
     if not exists and count >= MAX_SAVED_SEARCHES:
         return False
     conn.execute(text("""
-        INSERT INTO user_saved_searches (user_id, name, params)
-        VALUES (:user_id, :name, CAST(:params AS jsonb))
-        ON CONFLICT (user_id, name) DO UPDATE SET params = EXCLUDED.params, created_at = now()
-    """), {"user_id": user_id, "name": name, "params": json.dumps(params, ensure_ascii=False)})
+        INSERT INTO user_saved_searches (user_id, name, params, notify)
+        VALUES (:user_id, :name, CAST(:params AS jsonb), :notify)
+        ON CONFLICT (user_id, name) DO UPDATE SET params = EXCLUDED.params,
+            notify = EXCLUDED.notify, created_at = now(), last_notified_at = NULL
+    """), {"user_id": user_id, "name": name, "notify": notify,
+           "params": json.dumps(params, ensure_ascii=False)})
     return True
 
 
@@ -103,3 +107,30 @@ def delete_search(conn, user_id, search_id):
     conn.execute(text("""
         DELETE FROM user_saved_searches WHERE user_id = :user_id AND search_id = :search_id
     """), {"user_id": user_id, "search_id": search_id})
+
+
+def set_notify(conn, user_id, search_id, notify):
+    """Turn a search's email alerts on or off (another user's is left alone)"""
+    conn.execute(text("""
+        UPDATE user_saved_searches SET notify = :notify
+        WHERE user_id = :user_id AND search_id = :search_id
+    """), {"user_id": user_id, "search_id": search_id, "notify": notify})
+
+
+def stop_alerts(conn, token):
+    """
+    Turn off every alert of the user an email's link names. Returns how many
+    searches were turned off, or None when the link names no user.
+    """
+    try:
+        uuid.UUID(str(token))
+    except ValueError:
+        return None
+    user_id = conn.execute(text(
+        "SELECT user_id FROM app_users WHERE alerts_token = CAST(:token AS uuid)"
+    ), {"token": str(token)}).scalar()
+    if user_id is None:
+        return None
+    return conn.execute(text("""
+        UPDATE user_saved_searches SET notify = false WHERE user_id = :user_id AND notify
+    """), {"user_id": user_id}).rowcount

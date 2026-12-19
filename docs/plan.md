@@ -1,6 +1,6 @@
 # Buskasa: plan for a more professional, reliable app (at the same running cost)
 
-## Progress (as of 2026-12-14)
+## Progress (as of 2026-12-19)
 
 ### Done and merged
 
@@ -77,7 +77,12 @@
 - **Saved searches** ("Minhas buscas"): saves the applied filters (the page's link parameters) under a name, up to 20, listed as links; `notify` and `last_notified_at` wait for the alerts.
 - Tables `app_users` (keyed by the identity token's subject), `user_listing_marks`, `user_listing_views`, `user_saved_searches`, all with RLS and no policies (the app writes them server-side). Migration `20261221_users.sql`; code in `src/users.py`.
 - **Sign-in fix** (on the branch): signing in failed with "400: 'NoneType' object does not support item assignment". Streamlit 1.44 keeps the login state with no session, and Authlib 1.6.6 and later write into that session. Rather than pin an old Authlib, the app moves to Streamlit 1.68, whose login runs on Starlette with a real session (plus `httpx`, which its login needs): `st.experimental_user` becomes `st.user`, `use_container_width` becomes `width="stretch"`, and the stylesheet's logo and selected-card rules follow 1.68's page structure. Checked locally with a stand-in sign-in provider: sign in, save, hide, save a search, sign out.
-- **Next for users:** weekly email alerts for saved searches. Needs a domain verified in Resend: the shared sender only delivers to the account owner.
+- **Email alerts for saved searches** (on the branch; migration `20261222_alerts.sql`). Sent through Gmail with an app password, since Resend's shared sender only delivers to the account owner.
+  - An `alerts` job runs after the weekly listings run, full runs only. It sends one email per user covering every search with alerts on.
+  - A listing counts as new when it was first seen after the search's last alert, or after it was saved. Listings the user hid or already opened are left out. Each search shows its 6 best, plus a link for the rest.
+  - A search's last alert time moves on only once its email is sent, so a failed email goes out the next week. At most 300 emails per run (Gmail allows about 500 a day). Without `GMAIL_USER`/`GMAIL_APP_PASSWORD` nothing is sent. The logs show counts only.
+  - In the app, each saved search has a bell to turn its alerts on or off, and "Avisar por e-mail" (on by default) appears when saving. The stop link in each email (`?parar_alertas=<token>`, also sent as List-Unsubscribe) turns off all of that user's alerts.
+  - The link filters now live in `src/filters.py` and the deals query in `src/listings.py`, shared by the app and the alerts, so an email shows exactly what the search's link shows.
 - **Next:** check the levels after a few runs of price history; a one-off flag backfill for old street numbers; a street-level fallback for QuintoAndar/Loft.
 ## Next
 1. **Merge #26**, then run Pinheiros (all searches) to see the first Loft numbers in `etl_runs`: listings saved, twins with ZAP and QuintoAndar, run time (about 15 min of Loft pages for sales). Check the log has no "ZIP code lookups failed".
