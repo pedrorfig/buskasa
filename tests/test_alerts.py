@@ -203,3 +203,14 @@ def test_users_past_the_cap_wait_for_the_next_run(db):
     assert counts["emails"] == 1 and counts["deferred"] == 1
     waiting = [email for email, at in notified(db).items() if at is None]
     assert len(waiting) == 1 and waiting[0] != smtp.sent[0]["To"]
+
+
+@needs_db
+def test_a_test_email_goes_to_the_sender_only_and_marks_nothing(db):
+    smtp = FakeSMTP()
+    counts = alerts.send_test(db, smtp_factory=lambda: smtp)
+    assert counts["test_emails"] == 1
+    assert [m["To"] for m in smtp.sent] == ["buskasa@example.com"]
+    assert smtp.sent[0]["Subject"].startswith("[Teste]")
+    assert alerts.TEST_TOKEN in smtp.sent[0]["List-Unsubscribe"]
+    assert all(at is None for at in notified(db).values())

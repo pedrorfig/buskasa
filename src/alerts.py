@@ -18,7 +18,7 @@ import logging
 import os
 import smtplib
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 from urllib.parse import urlencode
@@ -298,6 +298,54 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
     return counts
 
 
+# The stop link of a test email names no user, so clicking it changes nothing
+TEST_TOKEN = "00000000-0000-0000-0000-000000000000"
+
+
+def send_test(db, smtp_factory=None):
+    """
+    Check the Gmail secrets: send one email to GMAIL_USER itself, shaped like
+    an alert, from the newest saved search's deals of the past week (alerts
+    on or off). Nothing is marked as sent. Returns counts only.
+    """
+    sender, password = os.getenv("GMAIL_USER"), os.getenv("GMAIL_APP_PASSWORD")
+    if not (sender and password):
+        raise SystemExit("GMAIL_USER or GMAIL_APP_PASSWORD is not set")
+    with db.get_connection() as conn:
+        row = conn.execute(text("""
+            SELECT search_id, name, params, created_at FROM user_saved_searches
+            ORDER BY created_at DESC, search_id DESC LIMIT 1
+        """)).mappings().first()
+        sections = []
+        if row is not None:
+            params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"])
+            city = filters.CITY_PARAMS.get(first(params, "cidade"))
+            business_type = filters.BUSINESS_PARAMS.get(first(params, "negocio"))
+            if city and business_type:
+                search = {**row, "params": params, "city": city,
+                          "business_type": business_type,
+                          "last_notified_at": datetime.now(timezone.utc) - timedelta(days=7)}
+                found = new_matches(listings.deals(conn, business_type, city), search)
+                if len(found):
+                    sections.append((search, found))
+    user = {"email": sender, "user_name": "Buskasa", "alerts_token": TEST_TOKEN}
+    if sections:
+        subject, body, plain = digest(user, sections)
+        subject = "[Teste] " + subject
+    else:
+        subject = "[Teste] Alertas do Buskasa"
+        plain = "Os segredos do Gmail funcionam: este e-mail foi enviado pelo GitHub Actions."
+        body = f"<p>{html.escape(plain)}</p>"
+    smtp = (smtp_factory or default_smtp)()
+    try:
+        smtp.login(sender, password)
+        smtp.send_message(message(sender, user, subject, body, plain))
+    finally:
+        smtp.quit()
+    return {"test_emails": 1, "searches_shown": len(sections),
+            "listings": sum(len(found) for _, found in sections)}
+
+
 def default_smtp():
     return smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(),
                             timeout=30)
@@ -312,7 +360,12 @@ def main():
     parser = argparse.ArgumentParser(description="Email saved searches' new listings")
     parser.add_argument("--dry-run", action="store_true",
                         help="Count what would be sent, send nothing, change nothing")
+    parser.add_argument("--test", action="store_true",
+                        help="Send one sample email to GMAIL_USER itself, change nothing")
     args = parser.parse_args()
+    if args.test:
+        print(json.dumps(send_test(db_manager)))
+        return
     counts = run(db_manager, dry_run=args.dry_run)
     print(json.dumps(counts))
     if counts.get("failed"):
