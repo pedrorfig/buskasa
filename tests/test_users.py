@@ -83,3 +83,24 @@ def test_saved_searches(conn, monkeypatch):
     assert users.save_search(conn, "u1", "a", params) and users.save_search(conn, "u1", "b", params)
     assert not users.save_search(conn, "u1", "c", params)
     assert users.save_search(conn, "u1", "a", {"cidade": "rio-de-janeiro"})
+
+
+def test_alerts_can_be_turned_off_per_search_and_by_the_email_link(conn):
+    params = {"cidade": "sao-paulo", "negocio": "comprar"}
+    users.save_search(conn, "u1", "A", params)
+    users.save_search(conn, "u1", "B", params, notify=False)
+    users.save_search(conn, "u2", "C", params)
+    by_name = {s["name"]: s for s in users.saved_searches(conn, "u1")}
+    assert by_name["A"]["notify"] and not by_name["B"]["notify"]
+
+    users.set_notify(conn, "u1", by_name["B"]["search_id"], True)
+    # Another user cannot change it
+    users.set_notify(conn, "u2", by_name["A"]["search_id"], False)
+    assert all(s["notify"] for s in users.saved_searches(conn, "u1"))
+
+    token = conn.exec_driver_sql("SELECT alerts_token FROM app_users WHERE user_id = 'u1'").scalar()
+    assert users.stop_alerts(conn, token) == 2
+    assert not any(s["notify"] for s in users.saved_searches(conn, "u1"))
+    assert users.saved_searches(conn, "u2")[0]["notify"]
+    assert users.stop_alerts(conn, "not-a-token") is None
+    assert users.stop_alerts(conn, "00000000-0000-0000-0000-000000000000") is None

@@ -1,0 +1,323 @@
+"""
+Email alerts for saved searches. After each weekly listings run, every
+signed-in user with alerts on gets one email with the deals that appeared
+since their last alert in each of their searches: the same listings the
+search's link shows (src/filters.py), first seen since then, leaving out
+those they hid or already opened.
+
+Emails go out through Gmail's SMTP server with an app password:
+GMAIL_USER and GMAIL_APP_PASSWORD. Without them nothing is sent and no
+search moves on, so the next run with them sends what was missed.
+
+Run: python -m src.alerts [--dry-run]
+"""
+import argparse
+import html
+import json
+import logging
+import os
+import smtplib
+import ssl
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
+from urllib.parse import urlencode
+
+import pandas as pd
+from sqlalchemy import text
+
+from src import filters, listings
+from src.cross_source import PORTAL_NAMES
+
+logger = logging.getLogger(__name__)
+
+# An unset GitHub secret arrives as an empty string
+APP_URL = (os.getenv("APP_URL") or "https://buskasa.streamlit.app").rstrip("/")
+SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
+# Gmail lets an account send about 500 emails a day; leave room for others.
+# Users past this keep their place and get theirs the next week.
+MAX_EMAILS_PER_RUN = 300
+# Listings shown per search in an email; the link shows the rest
+MAX_PER_SEARCH = 6
+PARAM_ORDER = ("cidade", "negocio")
+
+
+def due_searches(conn):
+    """The searches with alerts on, with their user's email and alerts token"""
+    rows = conn.execute(text("""
+        SELECT s.search_id, s.user_id, s.name, s.params, s.created_at, s.last_notified_at,
+            u.email, u.name AS user_name, u.alerts_token
+        FROM user_saved_searches s JOIN app_users u USING (user_id)
+        WHERE s.notify
+        ORDER BY s.user_id, s.created_at, s.search_id
+    """)).mappings().all()
+    searches = []
+    for row in rows:
+        params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"])
+        city = filters.CITY_PARAMS.get(first(params, "cidade"))
+        business_type = filters.BUSINESS_PARAMS.get(first(params, "negocio"))
+        if not city or not business_type:
+            continue  # a search from before the link named both
+        searches.append({**row, "params": params, "city": city, "business_type": business_type})
+    return searches
+
+
+def first(params, name):
+    found = filters.values(params, name)
+    return found[0] if found else None
+
+
+def user_marks(conn, user_ids):
+    """{user id: listing ids to leave out}: those hidden or already opened"""
+    if not user_ids:
+        return {}
+    rows = conn.execute(text("""
+        SELECT user_id, listing_id FROM user_listing_marks
+        WHERE mark = 'hidden' AND user_id = ANY(:ids)
+        UNION
+        SELECT user_id, listing_id FROM user_listing_views WHERE user_id = ANY(:ids)
+    """), {"ids": list(user_ids)})
+    left_out = {}
+    for user_id, listing_id in rows:
+        left_out.setdefault(user_id, set()).add(listing_id)
+    return left_out
+
+
+def new_matches(deals, search, left_out=()):
+    """
+    The search's deals first seen since its last alert (or since it was
+    saved), best discount first
+    """
+    since = pd.Timestamp(search["last_notified_at"] or search["created_at"])
+    since = since.tz_localize("UTC") if since.tzinfo is None else since.tz_convert("UTC")
+    seen_at = pd.to_datetime(deals["first_seen_at"], utc=True)
+    keep = (
+        filters.matches(deals, search["params"])
+        & (seen_at > since)
+        & ~deals.index.isin(list(left_out))
+    )
+    return deals.loc[keep].sort_values("below_median_pct", ascending=False)
+
+
+def search_url(params):
+    """The app's link for a search, city and business first"""
+    ordered = {k: params[k] for k in PARAM_ORDER if k in params}
+    ordered.update({k: v for k, v in params.items() if k not in ordered})
+    return f"{APP_URL}/?{urlencode(ordered, doseq=True)}"
+
+
+def stop_url(token):
+    return f"{APP_URL}/?{urlencode({'parar_alertas': str(token)})}"
+
+
+def brl(value):
+    return "R$ " + f"{value:,.0f}".replace(",", ".")
+
+
+def facts(listing):
+    parts = [str(listing["neighborhood"])]
+    if pd.notna(listing.get("total_area_m2")):
+        parts.append(f"{listing['total_area_m2']:.0f} m²")
+    if pd.notna(listing.get("bedrooms")):
+        n = listing["bedrooms"]
+        parts.append(f"{n:.0f} quarto{'' if n == 1 else 's'}")
+    return " · ".join(parts)
+
+
+def subject_for(sections):
+    total = sum(len(found) for _, found in sections)
+    noun = "imóvel novo" if total == 1 else "imóveis novos"
+    if len(sections) == 1:
+        return f"{total} {noun} em “{sections[0][0]['name']}”"
+    return f"{total} {noun} nas suas buscas"
+
+
+def listing_html(listing, is_sale):
+    esc = html.escape
+    price = brl(listing["price"]) + ("" if is_sale else " /mês")
+    below = listing.get("below_median_pct")
+    deal = (f'<span style="color:#0c5a4b;background:#e3f3ee;border-radius:6px;padding:2px 8px;'
+            f'font-size:13px;font-weight:600">{below:.0f}% abaixo do bairro</span>'
+            if pd.notna(below) and below > 0 else "")
+    photo = ""
+    if isinstance(listing.get("photo_url"), str):
+        photo = (f'<img src="{esc(listing["photo_url"])}" width="120" height="80" alt="" '
+                 'style="display:block;width:120px;height:80px;object-fit:cover;border-radius:8px">')
+    link = ""
+    if isinstance(listing.get("url"), str):
+        portal = PORTAL_NAMES.get(listing.get("source"), "ZAP")
+        link = (f'<a href="{esc(listing["url"])}" style="color:#127a64;font-weight:600;'
+                f'text-decoration:none">Ver no {esc(portal)} →</a>')
+    return f"""
+<tr><td style="padding:10px 0;border-top:1px solid #e3eae7">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%"><tr>
+    <td width="132" valign="top">{photo}</td>
+    <td valign="top" style="font-family:Arial,sans-serif;color:#1d2b2a">
+      <div style="font-size:18px;font-weight:700">{esc(price)}</div>
+      <div style="font-size:14px;color:#5d6b68;margin:2px 0 6px">{esc(facts(listing))}</div>
+      {deal}<div style="margin-top:6px;font-size:14px">{link}</div>
+    </td>
+  </tr></table>
+</td></tr>"""
+
+
+def digest(user, sections):
+    """(subject, html, plain text) of a user's email: [(search, matches)]"""
+    esc = html.escape
+    first_name = (user["user_name"] or user["email"]).split()[0]
+    blocks, lines = [], [f"Olá, {first_name}!", ""]
+    for search, found in sections:
+        is_sale = search["business_type"] == "SALE"
+        shown = found.head(MAX_PER_SEARCH)
+        more = len(found) - len(shown)
+        url = search_url(search["params"])
+        count = f"{len(found)} novo{'' if len(found) == 1 else 's'}"
+        rows = "".join(listing_html(listing, is_sale) for _, listing in shown.iterrows())
+        more_html = (f'<p style="font-family:Arial,sans-serif;font-size:14px;margin:8px 0 0">'
+                     f'<a href="{esc(url)}" style="color:#127a64">e mais {more} na busca →</a></p>'
+                     if more > 0 else "")
+        blocks.append(f"""
+<h2 style="font-family:Arial,sans-serif;font-size:17px;color:#1d2b2a;margin:28px 0 4px">
+  {esc(search['name'])} <span style="font-weight:400;color:#5d6b68">· {count}</span></h2>
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%">{rows}</table>
+{more_html}
+<p style="font-family:Arial,sans-serif;font-size:14px;margin:10px 0 0">
+  <a href="{esc(url)}" style="color:#127a64">Abrir a busca no Buskasa</a></p>""")
+        lines.append(f"{search['name']} ({count})")
+        for _, listing in shown.iterrows():
+            price = brl(listing["price"]) + ("" if is_sale else " /mês")
+            lines.append(f"- {price} · {facts(listing)} · {listing.get('url') or ''}")
+        lines += [f"Abrir a busca: {url}", ""]
+
+    stop = stop_url(user["alerts_token"])
+    body = f"""<!DOCTYPE html>
+<html lang="pt-BR"><body style="margin:0;background:#f2f6f5">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f2f6f5">
+<tr><td align="center" style="padding:24px 12px">
+<table role="presentation" cellpadding="0" cellspacing="0" width="600"
+  style="max-width:600px;background:#ffffff;border-radius:14px;padding:28px">
+<tr><td>
+  <div style="font-family:Arial,sans-serif;font-size:22px;font-weight:800;color:#127a64">Buskasa</div>
+  <p style="font-family:Arial,sans-serif;font-size:16px;color:#1d2b2a;margin:16px 0 0">
+    Olá, {esc(first_name)}! Apareceram imóveis novos abaixo do preço do bairro nas suas buscas.</p>
+  {''.join(blocks)}
+  <p style="font-family:Arial,sans-serif;font-size:12px;color:#7a8784;margin:32px 0 0;line-height:1.5">
+    Você recebe este e-mail porque ativou alertas nas suas buscas salvas do Buskasa.
+    Escolha quais buscas avisam em Minhas buscas, ou
+    <a href="{esc(stop)}" style="color:#7a8784">pare todos os alertas</a>.</p>
+</td></tr></table>
+</td></tr></table>
+</body></html>"""
+    lines += ["Você recebe este e-mail porque ativou alertas nas suas buscas salvas do Buskasa.",
+              f"Parar todos os alertas: {stop}"]
+    return subject_for(sections), body, "\n".join(lines)
+
+
+def message(sender, user, subject, body, plain):
+    email = EmailMessage()
+    email["From"] = formataddr(("Buskasa", sender))
+    email["To"] = user["email"]
+    email["Subject"] = subject
+    email["List-Unsubscribe"] = f"<{stop_url(user['alerts_token'])}>"
+    email.set_content(plain)
+    email.add_alternative(body, subtype="html")
+    return email
+
+
+def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PER_RUN):
+    """
+    Send the alerts due. A user's searches move on to `now` once their email
+    is sent, or when nothing new matched; a failed send keeps them for the
+    next run. Returns counts, never listing details (the logs are public).
+    """
+    now = now or datetime.now(timezone.utc)
+    sender, password = os.getenv("GMAIL_USER"), os.getenv("GMAIL_APP_PASSWORD")
+    if not dry_run and not (sender and password):
+        logger.warning("GMAIL_USER or GMAIL_APP_PASSWORD not set: no alerts sent")
+        return {"searches": 0, "emails": 0, "skipped": "not configured"}
+
+    with db.get_connection() as conn:
+        searches = due_searches(conn)
+        left_out = user_marks(conn, {s["user_id"] for s in searches})
+        deals = {
+            key: listings.deals(conn, key[1], key[0])
+            for key in {(s["city"], s["business_type"]) for s in searches}
+        }
+
+    by_user = {}
+    for search in searches:
+        by_user.setdefault(search["user_id"], []).append(search)
+
+    counts = {"searches": len(searches), "users": len(by_user), "emails": 0, "failed": 0,
+              "listings": 0, "deferred": 0}
+    done = []  # search ids that move on to now
+    smtp = None
+    try:
+        for user_id, user_searches in by_user.items():
+            sections = []
+            for search in user_searches:
+                found = new_matches(deals[(search["city"], search["business_type"])], search,
+                                    left_out.get(user_id, ()))
+                if len(found):
+                    sections.append((search, found))
+            if not sections:
+                done += [s["search_id"] for s in user_searches]
+                continue
+            if counts["emails"] >= max_emails:
+                counts["deferred"] += 1
+                continue
+            subject, body, plain = digest(user_searches[0], sections)
+            counts["listings"] += sum(len(found) for _, found in sections)
+            if dry_run:
+                counts["emails"] += 1
+                continue
+            try:
+                if smtp is None:
+                    smtp = (smtp_factory or default_smtp)()
+                    smtp.login(sender, password)
+                smtp.send_message(message(sender, user_searches[0], subject, body, plain))
+            except Exception as error:  # one bad address must not stop the rest
+                logger.warning(f"Alert email not sent: {type(error).__name__}")
+                counts["failed"] += 1
+                continue
+            counts["emails"] += 1
+            done += [s["search_id"] for s in user_searches]
+    finally:
+        if smtp is not None:
+            try:
+                smtp.quit()
+            except Exception:
+                pass
+
+    if done and not dry_run:
+        with db.get_transaction() as conn:
+            conn.execute(text("""
+                UPDATE user_saved_searches SET last_notified_at = :now
+                WHERE search_id = ANY(:ids)
+            """), {"now": now, "ids": done})
+    return counts
+
+
+def default_smtp():
+    return smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(),
+                            timeout=30)
+
+
+def main():
+    from dotenv import load_dotenv
+    from src.database import db_manager
+
+    load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description="Email saved searches' new listings")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Count what would be sent, send nothing, change nothing")
+    args = parser.parse_args()
+    counts = run(db_manager, dry_run=args.dry_run)
+    print(json.dumps(counts))
+    if counts.get("failed"):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

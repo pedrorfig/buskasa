@@ -11,9 +11,15 @@ import streamlit as st
 from dotenv import load_dotenv
 from sqlalchemy import text
 
-from src import negotiation, registry, reports, users
+from src import filters, negotiation, registry, reports, users
+from src import listings as listings_module
 from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
+# The link's words for cities, business types and filters
+from src.filters import (
+    BUSINESS_PARAMS, CITY_PARAMS, GREEN_DENSITY_PARAMS, MOVEMENT_PARAMS, NEGOTIATION_PARAMS,
+    UNIT_TYPE_PARAMS,
+)
 from src.unit_types import UNIT_TYPE_FAMILIES
 
 load_dotenv()
@@ -23,19 +29,6 @@ logger = logging.getLogger(__name__)
 # Free map tiles from Carto, drawn with MapLibre: no token needed
 MAP_STYLE = "carto-positron"
 
-# What a shared link may say in its query string, as ?cidade=...&negocio=...
-CITY_PARAMS = {"sao-paulo": "São Paulo", "rio-de-janeiro": "Rio de Janeiro"}
-BUSINESS_PARAMS = {"comprar": "SALE", "alugar": "RENTAL"}
-
-# Filters a shared link may carry, as words people can read in the address
-UNIT_TYPE_PARAMS = {"apartamentos": "Apartamentos", "casas": "Casas"}
-GREEN_DENSITY_PARAMS = {
-    "urbano": "Pouco Verde",
-    "balanceado": "Moderadamente Verde",
-    "arborizado": "Bastante Verde",
-}
-# Link word -> the lowest negotiation level shown
-NEGOTIATION_PARAMS = {"medio": negotiation.MEDIUM, "alto": negotiation.HIGH}
 # Bedrooms the filter offers, as "n or more"
 BEDROOM_CHOICES = [1, 2, 3, 4]
 GREEN_DENSITY_LABELS = {
@@ -45,12 +38,6 @@ GREEN_DENSITY_LABELS = {
 }
 # The negotiation filter's choices, by link word ("" for any)
 NEGOTIATION_CHOICES = {"": "Qualquer", "medio": "Média ou alta", "alto": "Alta"}
-MOVEMENT_PARAMS = {
-    "muito-calmo": "Muito Calmo",
-    "calmo": "Calmo",
-    "movimentado": "Movimentado",
-    "agitado": "Agitado",
-}
 
 
 def link_choices(name, options, names=None):
@@ -151,102 +138,11 @@ MAX_REPORTS_PER_SESSION = 5
 # serving listings until the app restarted, long after they were deleted.
 @st.cache_data(show_spinner=False, ttl="6h")
 def get_listings(business_type, city):
-    """
-    Get listings with optimized database access
-    """
+    """The deals shown, cached for every visitor (see src/listings.py)"""
     with db_manager.get_connection() as conn:
-        listings = pd.read_sql(
-            """
-            -- Median R$/m² of every active listing of the same kind (home or
-            -- apartment) in the neighbourhood, not only the ones shown
-            WITH medians AS (
-                SELECT
-                    neighborhood,
-                    unit_type = ANY(%(homes)s) AS is_home,
-                    percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_area)
-                        AS neighborhood_median_price_per_area
-                FROM fact_listings
-                WHERE is_active
-                AND business_type = %(business_type)s
-                AND city = %(city)s
-                -- A home on two portals counts once
-                AND duplicate_of IS NULL
-                GROUP BY 1, 2
-            ),
-            -- The same home on another portal, for a second link on the card.
-            -- Read once from the few rows with a twin (a partial index), not
-            -- looked up per listing
-            twins AS (
-                SELECT DISTINCT ON (duplicate_of) duplicate_of, url AS twin_url,
-                    source AS twin_source, price AS twin_price
-                FROM fact_listings
-                WHERE duplicate_of IS NOT NULL AND is_active
-                ORDER BY duplicate_of, price
-            ),
-            -- The highest price each listing was seen at, for those whose
-            -- price has changed (see the negotiation filter)
-            price_history AS (
-                SELECT listing_id, max(price) AS highest_price
-                FROM fact_listing_prices
-                GROUP BY listing_id
-                HAVING count(*) > 1
-            )
-            SELECT
-                l.listing_id, l.city, l.neighborhood, l.location_type, l.unit_type,
-                l.bedrooms, l.total_area_m2, l.price, l.condo_fee, l.price_per_area,
-                l.green_density_grouped, l.n_nearby_bus_lanes_grouped, l.is_remodeled,
-                l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
-                l.street_address, l.street_number, l.street_number_is_estimated, l.zip_code,
-                m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source,
-                tw.twin_price, l.listing_date, l.first_seen_at, l.n_ads, l.highest_ad_price,
-                ph.highest_price, r.gap_pct AS registry_gap_pct, r.level AS registry_level
-            FROM fact_listings l
-            LEFT JOIN medians m
-                ON m.neighborhood = l.neighborhood
-                AND m.is_home = (l.unit_type = ANY(%(homes)s))
-            LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
-            LEFT JOIN price_history ph ON ph.listing_id = l.listing_id
-            LEFT JOIN fact_listing_registry r ON r.listing_id = l.listing_id
-            WHERE l.price_per_area_in_first_quartile = True
-            AND l.is_active
-            -- Ads without a price, or priced far from their neighbours,
-            -- are not deals (see transform.flag_price_outliers)
-            AND l.price > 0
-            AND NOT l.is_price_outlier
-            AND l.business_type = %(business_type)s
-            AND l.city = %(city)s
-            -- A listing also held from another portal shows as that one,
-            -- while that one is online
-            AND NOT EXISTS (
-                SELECT 1 FROM fact_listings d
-                WHERE d.listing_id = l.duplicate_of AND d.is_active
-            )
-            -- Listings a report showed to be fraud or wrong stay hidden
-            AND NOT EXISTS (
-                SELECT 1 FROM listing_reports r
-                WHERE r.listing_id = l.listing_id AND r.status = 'confirmed'
-            )
-            AND l.unit_type not in ('BUILDING', 'BUSINESS', 'COMMERCIAL_BUILDING', 'COMMERCIAL_PROPERTY', 'FARM', 'RESIDENTIAL_ALLOTMENT_LAND', 'OFFICE', 'SHED_DEPOSIT_WAREHOUSE')
-            """,
-            con=conn,
-            index_col="listing_id",
-            params={
-                "business_type": business_type,
-                "city": city,
-                "homes": list(UNIT_TYPE_FAMILIES["HOME"]),
-            },
-        )
-    # How far below its neighbourhood's median R$/m² each listing is, in %
-    listings["below_median_pct"] = (
-        (1 - listings["price_per_area"] / listings["neighborhood_median_price_per_area"]) * 100
-    ).round()
-
-    # How much room each seems to leave for negotiation
-    listings = listings.join(negotiation.assess(listings, business_type))
-
-    logger.info(f"Found {len(listings)} listings for {city} and {business_type} business type")
-
-    return listings
+        found = listings_module.deals(conn, business_type, city)
+    logger.info(f"Found {len(found)} listings for {city} and {business_type} business type")
+    return found
 
 
 
@@ -493,17 +389,6 @@ class App:
                         ),
                     )
                     link["imovel"] = words_for(unit_type, UNIT_TYPE_PARAMS)
-                    if unit_type == ["Apartamentos"]:
-                        unit_type_filter = self.data["unit_type"].isin(
-                            UNIT_TYPE_FAMILIES["APARTMENT"]
-                        )
-                    elif unit_type == ["Casas"]:
-                        unit_type_filter = self.data["unit_type"].isin(
-                            UNIT_TYPE_FAMILIES["HOME"]
-                        )
-                    else:
-                        unit_type_filter = True  # Show all rows
-
                     bedrooms_wanted = link_number("quartos", 1, BEDROOM_CHOICES[-1], 0)
                     number_bedrooms = st.segmented_control(
                         "Quartos",
@@ -621,7 +506,6 @@ class App:
                     )
                     if negotiation_level:
                         link["negociacao"] = negotiation_level
-                    negotiation_level = NEGOTIATION_PARAMS.get(negotiation_level)
 
                     is_remodeled = st.toggle(
                         "Só reformados",
@@ -630,9 +514,6 @@ class App:
                     )
                     if is_remodeled:
                         link["reformado"] = "sim"
-                        is_remodeled_filter = self.data["is_remodeled"] == True
-                    else:
-                        is_remodeled_filter = True
 
                 user = current_user()
                 if user:
@@ -662,30 +543,10 @@ class App:
                         if value not in ([], None, "")
                     },
                 })
-            # Only the filters that are set apply: an unset one keeps every
-            # listing, those with a blank value included
+            # The same words the link carries pick the listings, so a saved
+            # search's alerts find what its link shows (see src/filters.py)
             data = self.data
-            keep = pd.Series(True, index=data.index)
-            if neighborhood:
-                keep &= data["neighborhood"].isin(neighborhood)
-            if location_type:
-                keep &= data["location_type"].isin(location_type)
-            if number_bedrooms:
-                keep &= data["bedrooms"] >= number_bedrooms
-            if price_per_area != ppa_high:
-                keep &= data["price_per_area"] <= price_per_area
-            if price != price_high:
-                keep &= data["price"] <= price
-            if area != (area_low, area_high):
-                keep &= data["total_area_m2"].between(area[0], area[1])
-            if green_density:
-                keep &= data["green_density_grouped"].isin(green_density)
-            if movement_intensity:
-                keep &= data["n_nearby_bus_lanes_grouped"].isin(movement_intensity)
-            keep &= unit_type_filter
-            keep &= is_remodeled_filter
-            if negotiation_level:
-                keep &= data["negotiation_points"] >= negotiation.LEVEL_POINTS[negotiation_level]
+            keep = filters.matches(data, link)
             # What the signed-in user keeps: personal, so not in the link
             if user:
                 user_marks = st.session_state.user_marks
@@ -940,16 +801,31 @@ class App:
             f"Minhas buscas ({len(searches)})", expanded=changed, icon=":material/manage_search:"
         ):
             for search in searches:
-                left, right = st.columns([0.8, 0.2], vertical_alignment="center")
-                left.markdown(f"[{search['name']}]({search_link(search['params'])})")
-                right.button(
-                    "", icon=":material/delete:", key=f"delete_search_{search['search_id']}",
-                    help="Apagar esta busca", on_click=self.delete_search,
-                    args=(search["search_id"],),
-                )
+                search_id, notify = search["search_id"], search.get("notify", False)
+                with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                    st.markdown(f"[{search['name']}]({search_link(search['params'])})",
+                                width="stretch")
+                    st.button(
+                        "", key=f"notify_search_{search_id}",
+                        icon=":material/notifications_active:" if notify
+                        else ":material/notifications_off:",
+                        help="Alertas por e-mail ligados: clique para desligar" if notify
+                        else "Alertas por e-mail desligados: clique para ligar",
+                        type="tertiary", on_click=self.set_search_notify,
+                        args=(search_id, not notify),
+                    )
+                    st.button(
+                        "", icon=":material/delete:", key=f"delete_search_{search_id}",
+                        help="Apagar esta busca", on_click=self.delete_search,
+                        args=(search_id,), type="tertiary",
+                    )
             name = st.text_input(
                 "Nome da busca", max_chars=users.MAX_NAME_LENGTH, key="search_name",
                 placeholder="Ex.: 2 quartos em Pinheiros",
+            )
+            notify = st.checkbox(
+                "Avisar por e-mail", value=True, key="search_notify",
+                help="Toda semana, um e-mail com os imóveis novos desta busca",
             )
             if st.button("Salvar a busca atual", icon=":material/bookmark_add:",
                          disabled=not name.strip(), key="save_search"):
@@ -957,7 +833,8 @@ class App:
                 params = {key: values[0] if len(values) == 1 else values
                           for key, values in params.items() if key != "revisar"}
                 with db_manager.get_transaction() as conn:
-                    saved = users.save_search(conn, st.session_state.user_id, name, params)
+                    saved = users.save_search(conn, st.session_state.user_id, name, params,
+                                              notify=notify)
                     st.session_state.user_searches = users.saved_searches(
                         conn, st.session_state.user_id)
                 st.session_state.searches_changed = True
@@ -968,6 +845,15 @@ class App:
                                "apague uma para salvar outra.")
                 st.rerun()
             st.caption("Salva os filtros aplicados (os do endereço da página).")
+
+    @staticmethod
+    def set_search_notify(search_id, notify):
+        st.session_state.searches_changed = True
+        with db_manager.get_transaction() as conn:
+            users.set_notify(conn, st.session_state.user_id, search_id, notify)
+            st.session_state.user_searches = users.saved_searches(conn, st.session_state.user_id)
+        st.toast("Alertas ligados" if notify else "Alertas desligados",
+                 icon=":material/notifications:")
 
     @staticmethod
     def delete_search(search_id):
@@ -1030,6 +916,25 @@ class App:
                     reports.mark_emailed(conn, token)
         reported.add(listing_id)
         st.success("Obrigado! Vamos verificar este anúncio.")
+
+    @staticmethod
+    def create_stop_alerts_page(token):
+        """
+        The page an alert email's stop link opens: every alert of that user
+        is turned off. Streamlit runs only in a browser, so mail scanners
+        that fetch the link do not turn anything off.
+        """
+        with db_manager.get_transaction() as conn:
+            stopped = users.stop_alerts(conn, token)
+        with st.columns([1, 2, 1])[1]:
+            st.title("Alertas por e-mail")
+            if stopped is None:
+                st.error("Link inválido. Entre no Buskasa e desligue os alertas em Minhas buscas.")
+            else:
+                st.success("Pronto: você não vai mais receber alertas do Buskasa por e-mail.")
+                st.caption("Para voltar a receber, entre e ligue o sino das buscas em "
+                           "Minhas buscas.")
+            st.link_button("Abrir o Buskasa", "/", type="primary")
 
     def create_review_page(self, token):
         """
