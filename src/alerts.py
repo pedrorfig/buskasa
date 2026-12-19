@@ -274,7 +274,7 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
             try:
                 if smtp is None:
                     smtp = (smtp_factory or default_smtp)()
-                    smtp.login(sender, password)
+                    sign_in(smtp, sender, password)
                 smtp.send_message(message(sender, user_searches[0], subject, body, plain))
             except Exception as error:  # one bad address must not stop the rest
                 logger.warning(f"Alert email not sent: {type(error).__name__}")
@@ -350,7 +350,7 @@ def send_test(db, smtp_factory=None):
     smtp = (smtp_factory or default_smtp)()
     step = "signing in"
     try:
-        smtp.login(sender, password)
+        sign_in(smtp, sender, password)
         step = "sending"
         smtp.send_message(message(sender, user, subject, body, plain))
     except smtplib.SMTPAuthenticationError as error:
@@ -398,7 +398,7 @@ def check_gmail():
             code, _ = smtp.ehlo()
             auth = smtp.esmtp_features.get("auth", "none")
             step = f"signing in (greeting {code}, sign-in methods: {auth})"
-            smtp.login(sender, password)
+            sign_in(smtp, sender, password)
             found.append((port, step, "signed in"))
         except Exception as error:
             reply = getattr(error, "smtp_error", b"")
@@ -413,6 +413,19 @@ def check_gmail():
                 except Exception:
                     pass
     return found
+
+
+def sign_in(smtp, sender, password):
+    """
+    Sign in with AUTH PLAIN only. smtplib's login() tries each method in
+    turn, and Gmail closes the connection after refusing the first, so
+    login() would report a dropped connection instead of Gmail's reply.
+    """
+    if not hasattr(smtp, "auth"):  # a test's fake server
+        return smtp.login(sender, password)
+    smtp.ehlo_or_helo_if_needed()
+    smtp.user, smtp.password = sender, password
+    smtp.auth("PLAIN", smtp.auth_plain)
 
 
 def default_smtp():
