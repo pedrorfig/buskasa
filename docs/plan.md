@@ -1,6 +1,6 @@
 # Buskasa: plan for a more professional, reliable app (at the same running cost)
 
-## Progress (as of 2026-12-19)
+## Progress (as of 2026-12-20)
 
 ### Done and merged
 
@@ -18,6 +18,7 @@
 - **#9:** map cells looked up from the real point, not the noised one (1 in 5 listings was rewritten every run).
 - **#10, #11:** the same twin wins every run; bathrooms left out of the duplicate key; a run shows green when the retry succeeds.
 - **#22:** ZIP code lookups fail fast: 10 s timeout, 3 tries, each ZIP asked once per run, off after 3 failures in a row.
+- **#26:** ZIP code ranges from ViaCEP (free, no key) instead of BrasilAberto, which refused the free key (403) and the paid one (401). Estimated street numbers also fall on their ZIP's side of the street.
 - **#25:** a ZAP search keeps only its own neighbourhood's listings. Listings labelled with an unsearched neighbourhood were never deactivated and, alone in their group, always counted as deals; the 31 still active were deactivated by hand.
 
 **Phase 2b: more sources**
@@ -32,8 +33,15 @@
 - **#18:** "Reportar problema" on each card. Reports go to `listing_reports`, the owner gets an email (Resend) with a one-time review link, and a confirmed report hides the listing for good.
 - **#23:** price outliers flagged once per city at the end of a run (`is_price_outlier`): log price per m² more than 3.5 MADs from the median of its neighbourhood, business type and unit family (the city's MAD for groups under 20), or no price. The app leaves them out. ZAP rentals without a monthly total add up rent, condo fee and IPTU instead of saving R$ 0. Map colours run over the city's 1st–99th percentile.
 
+- **#34, #35:** on Streamlit 1.68 the map fills the window again, and a listing clicked on the map shows its card even after the cards were scrolled.
+- **#36: redesign.** A theme in `.streamlit/config.toml` (teal, Inter and Plus Jakarta Sans) and a rewritten `assets/style.css`.
+  - **Welcome:** a dialog showing how many deals there are, a city picker, and "Quero comprar" / "Quero alugar".
+  - **Sidebar:** the filters grouped as "Onde", "O imóvel", "Diferenciais Buskasa" and "Meus anúncios", with one "Aplicar filtros" button.
+  - **Map:** colours by deal tier, with Bom under 30%, Ótimo 30–40% and Excelente 40%+ below the neighbourhood median, set from production percentiles.
+  - **Cards:** cleaner, with the deal details under "Por que é um bom negócio?".
+
 ### Open
-- **#26:** ZIP code ranges from ViaCEP (free, no key) instead of BrasilAberto, which refuses the free key (403) and does not accept the paid one (401). Estimated street numbers also fall on their ZIP's side of the street. After merging, delete the `BRASIL_ABERTO_API_KEY_FREE` secret.
+- Nothing open. Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).
 
 ### Runs
 - **First full run** (48670741504): 1h15, 51k saved, 38k deactivated.
@@ -63,7 +71,8 @@
   - Stretches are now split by family (houses and flats on one stretch sell for very different R$/m²), and standards keep their grade: migration `20261219_itbi_stretch_types_and_area_factors.sql`.
   - **Loaded Dec 14** (run 49296670082, migration applied): 37,875 stretches by family; standards with their grade ("Residencial vertical, padrão B" the commonest for flats). Apartment area factor 1.46 for the city (3,333 buildings), 20 neighbourhoods from 1.24 (Bela Vista) to 1.75 (Campo Belo). Houses have no factor yet (under 15 matched buildings), so their cards show the sales but no comparison.
   - Rough check by CEP and number: of 961 matched apartments shown as deals, the median asks 2% below their building's sales (43% below, 19% in line, 38% above); the 3,453 not shown ask a median 37% above.
-- **ITBI retry** (on the branch): the city's page refused a runner (403) on the first try, twice so far. A failed load is now run again on a fresh runner by a `retry` job, as the listings ETL does; the run fails only if the retry fails.
+- **Stretch median per m²** (#30): the card compares with the stretch's median price per m², not its median price, since flats differ in size.
+- **ITBI retry** (#29, merged): the city's page refused a runner (403) on the first try, twice so far. A failed load is now run again on a fresh runner by a `retry` job, as the listings ETL does; the run fails only if the retry fails.
 - **Negotiation filter** (#31, merged; migration applied Dec 16, 79,056 starting prices): "Potencial de negociação" in the sidebar (Qualquer / Médio ou alto / Alto, `?negociacao=medio|alto`) and a badge with its reasons on the card. Signs and points (`src/negotiation.py`):
   - **time on market**, from the portal's creation date (else when we first saw it): sales 1 year +1, 2 years +2; rentals 90 days +1, 180 +2 (about the oldest third and sixth of the deals shown). A re-listed ad starts over, so this is a lower bound;
   - **price cut** of 2% or more from the highest price seen: +2. Prices are recorded by a trigger on `fact_listings` into `fact_listing_prices` (only real changes cost a row), seeded with the active listings' current prices, so cuts show from the next runs on;
@@ -71,24 +80,33 @@
   - **asking above the registered sales** (São Paulo sales, `fact_listing_registry`, refreshed after each listings run and each ITBI load): 15% above +1, 30% +2.
   - "Alto" from 4 points, "Médio" from 2. No points means we know too little, so there is no "Baixo". Check on Dec 14 data with the signs available then (time and registry): 2,023 of 11,236 SP sale deals "Médio", 6 "Alto".
   - Migration `20261220_negotiation.sql`. The ITBI run that fills the registry gaps (49695024760) was refused by the city (403) on its first try; the new retry job took over.
+- **One-plan buildings** (#37, #38, merged; stored gaps refreshed Dec 19): a building whose recent sales (3 or more) are all within ±15% of their median built area, with a built-area to ad-area ratio of 0.95 to 2.0, is compared by total price instead of R$/m² with the neighbourhood's area factor. That factor had shown −26% for a flat priced like its building's sales. The refresh after #38 compared 27,881 listings and wrote 2,220 gaps.
+
 ### Phase 4: users (#32, merged; migration applied Dec 16)
 - **Sign in with Google** through Streamlit's own `st.login` (Authlib). Off until `[auth]` and `[auth.google]` are in the app's secrets (`.streamlit/secrets.toml.example` says how to make the Google OAuth client). Anonymous browsing is unchanged.
 - **Signed in:** "Salvar" and "Ocultar" on each card; a listing opened from the map is marked "Já visto"; "Meus anúncios" in the filters: only saved, hide hidden (on by default), hide seen. These are personal, so not in the link.
 - **Saved searches** ("Minhas buscas"): saves the applied filters (the page's link parameters) under a name, up to 20, listed as links; `notify` and `last_notified_at` wait for the alerts.
 - Tables `app_users` (keyed by the identity token's subject), `user_listing_marks`, `user_listing_views`, `user_saved_searches`, all with RLS and no policies (the app writes them server-side). Migration `20261221_users.sql`; code in `src/users.py`.
-- **Sign-in fix** (on the branch): signing in failed with "400: 'NoneType' object does not support item assignment". Streamlit 1.44 keeps the login state with no session, and Authlib 1.6.6 and later write into that session. Rather than pin an old Authlib, the app moves to Streamlit 1.68, whose login runs on Starlette with a real session (plus `httpx`, which its login needs): `st.experimental_user` becomes `st.user`, `use_container_width` becomes `width="stretch"`, and the stylesheet's logo and selected-card rules follow 1.68's page structure. Checked locally with a stand-in sign-in provider: sign in, save, hide, save a search, sign out.
-- **Email alerts for saved searches** (on the branch; migration `20261222_alerts.sql`). Sent through Gmail with an app password, since Resend's shared sender only delivers to the account owner.
+- **Sign-in fix** (#33, merged): signing in failed with "400: 'NoneType' object does not support item assignment". Streamlit 1.44 keeps the login state with no session, and Authlib 1.6.6 and later write into that session. Rather than pin an old Authlib, the app moves to Streamlit 1.68, whose login runs on Starlette with a real session (plus `httpx`, which its login needs): `st.experimental_user` becomes `st.user`, `use_container_width` becomes `width="stretch"`, and the stylesheet's logo and selected-card rules follow 1.68's page structure. Checked locally with a stand-in sign-in provider: sign in, save, hide, save a search, sign out.
+- **Email alerts for saved searches** (#39, #40, merged; migration `20261222_alerts.sql` applied Dec 19; Gmail secrets set and tested Dec 20). Sent through Gmail with an app password, since Resend's shared sender only delivers to the account owner.
   - An `alerts` job runs after the weekly listings run, full runs only. It sends one email per user covering every search with alerts on.
   - A listing counts as new when it was first seen after the search's last alert, or after it was saved. Listings the user hid or already opened are left out. Each search shows its 6 best, plus a link for the rest.
   - A search's last alert time moves on only once its email is sent, so a failed email goes out the next week. At most 300 emails per run (Gmail allows about 500 a day). Without `GMAIL_USER`/`GMAIL_APP_PASSWORD` nothing is sent. The logs show counts only.
   - In the app, each saved search has a bell to turn its alerts on or off, and "Avisar por e-mail" (on by default) appears when saving. The stop link in each email (`?parar_alertas=<token>`, also sent as List-Unsubscribe) turns off all of that user's alerts.
   - The link filters now live in `src/filters.py` and the deals query in `src/listings.py`, shared by the app and the alerts, so an email shows exactly what the search's link shows.
-- **Next:** check the levels after a few runs of price history; a one-off flag backfill for old street numbers; a street-level fallback for QuintoAndar/Loft.
+  - **Sign-in fix (#40):** the code signs in with `AUTH PLAIN` only. `smtplib`'s `login()` tried another method on a connection Gmail had already closed, so a refusal (535) looked like a dropped connection.
+  - **"Test alert email" workflow** (started by hand, `python -m src.alerts --test`): signs in on both of Gmail's ports and reports each step as annotations (never the secrets). Then it sends one sample alert to `GMAIL_USER` itself, marking nothing as sent.
+  - Searches saved before #39 keep alerts off until their bell is turned on.
+
 ## Next
-1. **Merge #26**, then run Pinheiros (all searches) to see the first Loft numbers in `etl_runs`: listings saved, twins with ZAP and QuintoAndar, run time (about 15 min of Loft pages for sales). Check the log has no "ZIP code lookups failed".
-2. **Next scheduled full run** (Mondays): the steady-state check. `written` should stay a small share of `saved`; watch `n_dead_tup`, table size and the Supabase Disk IO graph.
-3. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time, once the Pinheiros numbers look right. Then Lopes, restricted to listings in the searched neighbourhood.
-4. **Phases 4–6:** login with seen/hidden listings and alerts, light and negotiation filters, natural-language filter.
+1. **Monday's full run (Dec 21), the first with alerts:**
+   - the `alerts` job's counts (searches, emails, failed, deferred) and the email in the inbox of a search with its bell on;
+   - the steady-state check: `written` stays a small share of `saved`; watch `n_dead_tup`, table size and the Supabase Disk IO graph;
+   - Loft and QuintoAndar Pinheiros numbers in `etl_runs`, and no "ZIP code lookups failed" in the log.
+2. **Negotiation levels** after a few runs of price history: how many deals reach "Médio" and "Alto" once price cuts show.
+3. **Small data fixes:** a one-off backfill of the estimated-number flag for the 25,909 rows saved before #8; a street-level registry fallback for QuintoAndar and Loft listings.
+4. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time. Then Lopes, restricted to listings in the searched neighbourhood.
+5. **Phase 5, natural light score**, and **Phase 6, natural-language filter**.
 
 ## Context
 Buskasa is a Streamlit app (`streamlit_app.py`, `src/app_classes.py`) that reads from Supabase Postgres. A weekly GitHub Actions ETL (`etl.py`, `src/classes.py`) fills the database. It scrapes ZAP Imóveis's `glue-api`, adds greenery data (Mapbox satellite + Overpass parks) and traffic data (Overpass bus routes), then keeps the cheapest quartile by R$/m².
