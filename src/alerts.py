@@ -18,7 +18,7 @@ import logging
 import os
 import smtplib
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 from urllib.parse import urlencode
@@ -231,7 +231,7 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
     next run. Returns counts, never listing details (the logs are public).
     """
     now = now or datetime.now(timezone.utc)
-    sender, password = os.getenv("GMAIL_USER"), os.getenv("GMAIL_APP_PASSWORD")
+    sender, password = gmail_credentials()
     if not dry_run and not (sender and password):
         logger.warning("GMAIL_USER or GMAIL_APP_PASSWORD not set: no alerts sent")
         return {"searches": 0, "emails": 0, "skipped": "not configured"}
@@ -274,7 +274,7 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
             try:
                 if smtp is None:
                     smtp = (smtp_factory or default_smtp)()
-                    smtp.login(sender, password)
+                    sign_in(smtp, sender, password)
                 smtp.send_message(message(sender, user_searches[0], subject, body, plain))
             except Exception as error:  # one bad address must not stop the rest
                 logger.warning(f"Alert email not sent: {type(error).__name__}")
@@ -298,6 +298,136 @@ def run(db, now=None, dry_run=False, smtp_factory=None, max_emails=MAX_EMAILS_PE
     return counts
 
 
+def gmail_credentials():
+    """
+    GMAIL_USER and GMAIL_APP_PASSWORD, without what pasting them may add:
+    spaces and line ends around them, and the spaces Google shows inside an
+    app password. (None, None) when either is missing.
+    """
+    sender = (os.getenv("GMAIL_USER") or "").strip()
+    password = "".join((os.getenv("GMAIL_APP_PASSWORD") or "").split())
+    return (sender, password) if sender and password else (None, None)
+
+
+# The stop link of a test email names no user, so clicking it changes nothing
+TEST_TOKEN = "00000000-0000-0000-0000-000000000000"
+
+
+def send_test(db, smtp_factory=None):
+    """
+    Check the Gmail secrets: send one email to GMAIL_USER itself, shaped like
+    an alert, from the newest saved search's deals of the past week (alerts
+    on or off). Nothing is marked as sent. Returns counts only.
+    """
+    sender, password = gmail_credentials()
+    if not (sender and password):
+        raise SystemExit("GMAIL_USER or GMAIL_APP_PASSWORD is not set")
+    with db.get_connection() as conn:
+        row = conn.execute(text("""
+            SELECT search_id, name, params, created_at FROM user_saved_searches
+            ORDER BY created_at DESC, search_id DESC LIMIT 1
+        """)).mappings().first()
+        sections = []
+        if row is not None:
+            params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"])
+            city = filters.CITY_PARAMS.get(first(params, "cidade"))
+            business_type = filters.BUSINESS_PARAMS.get(first(params, "negocio"))
+            if city and business_type:
+                search = {**row, "params": params, "city": city,
+                          "business_type": business_type,
+                          "last_notified_at": datetime.now(timezone.utc) - timedelta(days=7)}
+                found = new_matches(listings.deals(conn, business_type, city), search)
+                if len(found):
+                    sections.append((search, found))
+    user = {"email": sender, "user_name": "Buskasa", "alerts_token": TEST_TOKEN}
+    if sections:
+        subject, body, plain = digest(user, sections)
+        subject = "[Teste] " + subject
+    else:
+        subject = "[Teste] Alertas do Buskasa"
+        plain = "Os segredos do Gmail funcionam: este e-mail foi enviado pelo GitHub Actions."
+        body = f"<p>{html.escape(plain)}</p>"
+    smtp = (smtp_factory or default_smtp)()
+    step = "signing in"
+    try:
+        sign_in(smtp, sender, password)
+        step = "sending"
+        smtp.send_message(message(sender, user, subject, body, plain))
+    except smtplib.SMTPAuthenticationError as error:
+        raise SystemExit(
+            f"Gmail refused the sign-in ({error.smtp_code}): check GMAIL_USER is the full "
+            "address and GMAIL_APP_PASSWORD is an app password of that account (16 letters, "
+            "2-step verification on), not the account's own password"
+        ) from None
+    except smtplib.SMTPException as error:
+        raise SystemExit(f"Gmail stopped while {step}: {type(error).__name__} "
+                         f"{getattr(error, 'smtp_code', '')}") from None
+    finally:
+        try:
+            smtp.quit()
+        except smtplib.SMTPException:
+            pass
+    return {"test_emails": 1, "searches_shown": len(sections),
+            "listings": sum(len(found) for _, found in sections)}
+
+
+def check_gmail():
+    """
+    Sign in to Gmail on both its ports, step by step, and report how far
+    each got with Gmail's own replies (they never hold the password). Sends
+    nothing. Returns [(port, step reached, outcome)].
+    """
+    sender, password = gmail_credentials()
+    if not sender:
+        return [(None, "secrets", "GMAIL_USER or GMAIL_APP_PASSWORD is not set")]
+    found = [(None, "secrets", "user has "
+              f"{'an @' if '@' in sender else 'no @'}, ascii {sender.isascii()}; "
+              f"password has {len(password)} characters, letters only "
+              f"{password.isalpha()}")]
+    for port in (465, 587):
+        step, smtp = "connecting", None
+        try:
+            if port == 465:
+                smtp = smtplib.SMTP_SSL(SMTP_HOST, port, timeout=30,
+                                        context=ssl.create_default_context())
+            else:
+                smtp = smtplib.SMTP(SMTP_HOST, port, timeout=30)
+                step = "starting TLS"
+                smtp.starttls(context=ssl.create_default_context())
+            step = "greeting"
+            code, _ = smtp.ehlo()
+            auth = smtp.esmtp_features.get("auth", "none")
+            step = f"signing in (greeting {code}, sign-in methods: {auth})"
+            sign_in(smtp, sender, password)
+            found.append((port, step, "signed in"))
+        except Exception as error:
+            reply = getattr(error, "smtp_error", b"")
+            reply = reply.decode(errors="replace") if isinstance(reply, bytes) else str(reply)
+            detail = str(error) if isinstance(error, smtplib.SMTPServerDisconnected) else reply
+            found.append((port, step, f"{type(error).__name__} "
+                          f"{getattr(error, 'smtp_code', '')} {detail}".strip()))
+        finally:
+            if smtp is not None:
+                try:
+                    smtp.quit()
+                except Exception:
+                    pass
+    return found
+
+
+def sign_in(smtp, sender, password):
+    """
+    Sign in with AUTH PLAIN only. smtplib's login() tries each method in
+    turn, and Gmail closes the connection after refusing the first, so
+    login() would report a dropped connection instead of Gmail's reply.
+    """
+    if not hasattr(smtp, "auth"):  # a test's fake server
+        return smtp.login(sender, password)
+    smtp.ehlo_or_helo_if_needed()
+    smtp.user, smtp.password = sender, password
+    smtp.auth("PLAIN", smtp.auth_plain)
+
+
 def default_smtp():
     return smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(),
                             timeout=30)
@@ -312,7 +442,21 @@ def main():
     parser = argparse.ArgumentParser(description="Email saved searches' new listings")
     parser.add_argument("--dry-run", action="store_true",
                         help="Count what would be sent, send nothing, change nothing")
+    parser.add_argument("--test", action="store_true",
+                        help="Send one sample email to GMAIL_USER itself, change nothing")
     args = parser.parse_args()
+    if args.test:
+        for port, step, outcome in check_gmail():
+            print(f"::notice::Gmail port {port}, {step}: {outcome}")
+        try:
+            print(json.dumps(send_test(db_manager)))
+        except SystemExit as error:
+            print(f"::error::{error}")  # shown on the GitHub run's page
+            raise
+        except Exception as error:  # the type only: a message could name a host
+            print(f"::error::The test email failed: {type(error).__name__}")
+            raise SystemExit(1) from None
+        return
     counts = run(db_manager, dry_run=args.dry_run)
     print(json.dumps(counts))
     if counts.get("failed"):
