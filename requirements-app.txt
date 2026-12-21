@@ -9,3 +9,5 @@ streamlit==1.68.0
 # Sign in with Google (st.login): what streamlit[auth] installs
 Authlib==1.9.11
 httpx==0.29.0
+# Filters from a sentence (src/nl_filters.py), on when ANTHROPIC_API_KEY is set
+anthropic==2.24.0

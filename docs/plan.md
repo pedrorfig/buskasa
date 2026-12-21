@@ -41,7 +41,11 @@
   - **Cards:** cleaner, with the deal details under "Por que é um bom negócio?".
 
 ### Open
-- Nothing open. Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).
+- **Phase 6, natural-language filter** (on the branch): a box at the top of the sidebar, "Descreva o que você procura". Claude turns the sentence into the link filters (structured output with the city's own neighbourhoods and street types as choices; never SQL). The sidebar then shows them, with "Entendi: …" and "Sem filtro para: …" for wishes no filter covers (e.g. "perto do metrô").
+  - Cost limits: answers cached 30 days in `nl_filter_queries` by normalized text, city and business (a repeat costs nothing); at most 10 new sentences per session, 30 per signed-in user a day and 200 a day overall (secrets `NL_FILTER_MAX_*`). Model in `NL_FILTER_MODEL`.
+  - Needs the `ANTHROPIC_API_KEY` secret in the Streamlit app, plus migration `20261223_nl_filter.sql`. Without the key the box doesn't show.
+  - Sidebar filters now take a version in their keys, so new link filters (from a sentence or a city switch) always show in the widgets.
+- Otherwise nothing open. Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).
 
 ### Runs
 - **First full run** (48670741504): 1h15, 51k saved, 38k deactivated.
@@ -108,7 +112,7 @@
 2. **Negotiation levels** after a few runs of price history: how many deals reach "Médio" and "Alto" once price cuts show.
 3. **Small data fixes:** a one-off backfill of the estimated-number flag for the 25,909 rows saved before #8; a street-level registry fallback for QuintoAndar and Loft listings.
 4. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time. Then Lopes, restricted to listings in the searched neighbourhood.
-5. **Phase 5, natural light score**, and **Phase 6, natural-language filter**.
+5. **Phase 5, natural light score.**
 
 ## Context
 Buskasa is a Streamlit app (`streamlit_app.py`, `src/app_classes.py`) that reads from Supabase Postgres. A weekly GitHub Actions ETL (`etl.py`, `src/classes.py`) fills the database. It scrapes ZAP Imóveis's `glue-api`, adds greenery data (Mapbox satellite + Overpass parks) and traffic data (Overpass bus routes), then keeps the cheapest quartile by R$/m².
