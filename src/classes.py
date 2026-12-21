@@ -502,9 +502,14 @@ class ZapNeighborhood:
                     SET is_active = false, deactivated_at = now()
                     WHERE
                         is_active
-                        and neighborhood ilike :neighborhood
-                        and business_type ilike :business_type
-                        and city ilike :city
+                        -- Exact matches, so fact_listings_neighborhood_business_city_idx
+                        -- is used: ilike read the whole table once per
+                        -- neighbourhood (most of the database's disk reads).
+                        -- Saved rows carry the search's own spelling
+                        -- (keep_own_neighborhood)
+                        and neighborhood = :neighborhood
+                        and business_type = :business_type
+                        and city = :city
                         and unit_type = ANY(:unit_types)
                         and source = :source
                         and listing_id <> ALL(:listings_to_keep)
