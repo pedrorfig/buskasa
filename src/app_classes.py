@@ -11,7 +11,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from sqlalchemy import text
 
-from src import filters, negotiation, registry, reports, users
+from src import filters, negotiation, nl_filters, registry, reports, users
 from src import listings as listings_module
 from src.cross_source import PORTAL_NAMES
 from src.database import db_manager
@@ -62,6 +62,90 @@ def link_number(name, low, high, default):
 def words_for(options, names):
     """The link words for the chosen options."""
     return [word for word, option in names.items() if option in options]
+
+
+# The sidebar's filters that keep their state by key. A new set of filters in
+# the link (a sentence, another city) clears them, so they read the link again
+def filter_key(name):
+    """
+    A filter widget's key. It carries a version that apply_link_filters bumps,
+    so new link filters draw fresh widgets: a keyed widget otherwise keeps
+    the value the browser holds, whatever its default says.
+    """
+    return f"{name}_{st.session_state.get('filter_version', 0)}"
+
+
+def apply_link_filters(params):
+    """
+    Put a new set of filters in the link and make the sidebar show them.
+    params holds link words; cidade and negocio default to the current ones.
+    """
+    st.session_state.filter_version = st.session_state.get("filter_version", 0) + 1
+    city_word = params.get("cidade") or st.query_params.get("cidade", "")
+    business_word = params.get("negocio") or st.query_params.get("negocio", "")
+    if city_word in CITY_PARAMS:
+        st.session_state.city = CITY_PARAMS[city_word]
+    if business_word in BUSINESS_PARAMS:
+        st.session_state.business_type = BUSINESS_PARAMS[business_word]
+    st.query_params.from_dict({
+        "cidade": city_word,
+        "negocio": business_word,
+        **{
+            name: [str(v) for v in value] if isinstance(value, list) else str(value)
+            for name, value in params.items()
+            if name not in ("cidade", "negocio") and value not in ([], None, "")
+        },
+    })
+
+
+def describe_filters(params, is_sale):
+    """The filters a sentence became, in words, for the line under the box"""
+    parts = []
+    if params.get("negocio") or params.get("cidade"):
+        verb = {"comprar": "Comprar", "alugar": "Alugar"}.get(params.get("negocio"))
+        city = CITY_PARAMS.get(params.get("cidade"))
+        parts.append(" em ".join(p for p in (verb, city) if p))
+    if params.get("bairro"):
+        parts.append(", ".join(params["bairro"]))
+    if params.get("imovel"):
+        parts.append(", ".join(UNIT_TYPE_PARAMS[w] for w in params["imovel"]))
+    if params.get("local"):
+        parts.append("na " + " ou ".join(v.lower() for v in params["local"]))
+    if params.get("quartos"):
+        parts.append(f"{params['quartos']}+ quartos")
+    low, high = params.get("area_min"), params.get("area_max")
+    if low and high:
+        parts.append(f"{low}–{high} m²")
+    elif low:
+        parts.append(f"a partir de {low} m²")
+    elif high:
+        parts.append(f"até {high} m²")
+    if params.get("preco_max"):
+        parts.append(f"até {format_brl(params['preco_max'])}" + ("" if is_sale else " /mês"))
+    if params.get("m2_max"):
+        parts.append(f"até {format_brl(params['m2_max'])}/m²")
+    if params.get("verde"):
+        # Urbano/Equilibrado/Arborizado, said of a rua
+        parts.append("rua " + " ou ".join(
+            GREEN_DENSITY_LABELS[GREEN_DENSITY_PARAMS[w]].lower()[:-1] + "a"
+            for w in params["verde"]))
+    if params.get("movimento"):
+        parts.append("movimento " + " ou ".join(
+            MOVEMENT_PARAMS[w].lower() for w in params["movimento"]))
+    if params.get("negociacao"):
+        parts.append("margem para negociar " + NEGOTIATION_CHOICES[params["negociacao"]].lower())
+    if params.get("reformado"):
+        parts.append("reformado")
+    return " · ".join(parts)
+
+
+NL_ERRORS = {
+    "limit": "Chegamos ao limite de buscas por texto por agora. Use os filtros abaixo, "
+             "ou tente mais tarde.",
+    "busy": "O serviço está ocupado. Tente de novo em um minuto.",
+    "error": "Não consegui buscar agora. Tente de novo, ou use os filtros abaixo.",
+    "unclear": "Não consegui entender. Tente escrever de outro jeito, ou use os filtros abaixo.",
+}
 
 
 # ---- Signed-in users ------------------------------------------------------------
@@ -353,6 +437,8 @@ class App:
 
         with st.sidebar:
             self.create_context_switch()
+            if nl_filters.enabled():
+                self.create_sentence_search(is_sale)
             self.create_account_section()
 
             self.filtered_data = self.data.copy()
@@ -396,7 +482,7 @@ class App:
                         default=bedrooms_wanted if bedrooms_wanted in BEDROOM_CHOICES else None,
                         format_func=lambda n: f"{n}+",
                         width="stretch",
-                        key="number_bedrooms",
+                        key=filter_key("number_bedrooms"),
                     )
                     if number_bedrooms:
                         link["quartos"] = int(number_bedrooms)
@@ -413,7 +499,7 @@ class App:
                         value=link_number("preco_max", price_low, price_high, price_high),
                         step=price_step,
                         format="localized",
-                        key="price",
+                        key=filter_key("price"),
                     )
                     if price != price_high:
                         link["preco_max"] = price
@@ -430,7 +516,7 @@ class App:
                         ),
                         step=10,
                         format="%d m²",
-                        key="area",
+                        key=filter_key("area"),
                     )
                     if area[0] != area_low:
                         link["area_min"] = area[0]
@@ -454,7 +540,7 @@ class App:
                         value=ppa_chosen,
                         format="R$ %d/m²",
                         label_visibility="collapsed",
-                        key="price_per_area",
+                        key=filter_key("price_per_area"),
                     )
                     if price_per_area != ppa_high:
                         link["m2_max"] = price_per_area
@@ -471,7 +557,7 @@ class App:
                         default=link_choices(
                             "verde", GREEN_DENSITY_LABELS, GREEN_DENSITY_PARAMS
                         ),
-                        key="green_density",
+                        key=filter_key("green_density"),
                     )
                     link["verde"] = words_for(green_density, GREEN_DENSITY_PARAMS)
 
@@ -482,7 +568,7 @@ class App:
                         default=link_choices(
                             "movimento", MOVEMENT_PARAMS.values(), MOVEMENT_PARAMS
                         ),
-                        key="n_nearby_bus_lanes_grouped",
+                        key=filter_key("n_nearby_bus_lanes_grouped"),
                     )
                     link["movimento"] = words_for(movement_intensity, MOVEMENT_PARAMS)
 
@@ -502,7 +588,7 @@ class App:
                             "registradas no prédio ou no trecho da rua. Cada sinal soma "
                             "pontos; o histórico de preços começou em dezembro de 2026."
                         ),
-                        key="negotiation_level",
+                        key=filter_key("negotiation_level"),
                     )
                     if negotiation_level:
                         link["negociacao"] = negotiation_level
@@ -510,7 +596,7 @@ class App:
                     is_remodeled = st.toggle(
                         "Só reformados",
                         value=st.query_params.get("reformado") == "sim",
-                        key="is_remodeled",
+                        key=filter_key("is_remodeled"),
                     )
                     if is_remodeled:
                         link["reformado"] = "sim"
@@ -558,6 +644,57 @@ class App:
                     keep &= ~data.index.isin(st.session_state.user_seen)
             self.filtered_data = data.loc[keep]
 
+    def create_sentence_search(self, is_sale):
+        """A sentence that fills in the filters below (src/nl_filters.py)"""
+        with st.form("sentence_search", border=False):
+            query = st.text_area(
+                "Descreva o que você procura",
+                placeholder="Ex.: 2 quartos perto de parque, rua tranquila, até 900 mil "
+                            "em Pinheiros",
+                max_chars=nl_filters.MAX_QUERY_LENGTH,
+                height=90,
+                key="sentence_query",
+            )
+            asked = st.form_submit_button(
+                "Buscar", icon=":material/auto_awesome:", width="stretch",
+            )
+        if asked and query.strip():
+            data = self.data
+            try:
+                with st.spinner("Entendendo o pedido..."):
+                    params, unmet, called = nl_filters.interpret(
+                        db_manager, query, st.session_state.city,
+                        st.session_state.business_type,
+                        sorted(data["neighborhood"].dropna().unique()),
+                        sorted(data["location_type"].dropna().unique()),
+                        user_id=st.session_state.get("user_id"),
+                        session_calls=st.session_state.get("sentence_calls", 0),
+                    )
+            except nl_filters.InterpretError as error:
+                st.session_state.sentence_result = {"error": error.reason}
+            except Exception:
+                logger.exception("Sentence search failed")
+                st.session_state.sentence_result = {"error": "error"}
+            else:
+                if called:
+                    st.session_state.sentence_calls = (
+                        st.session_state.get("sentence_calls", 0) + 1)
+                st.session_state.sentence_result = {"params": params, "unmet": unmet}
+                apply_link_filters(params)
+            st.rerun()
+
+        result = st.session_state.get("sentence_result")
+        if not result:
+            return
+        if result.get("error"):
+            st.caption(NL_ERRORS[result["error"]])
+            return
+        understood = describe_filters(result["params"], is_sale)
+        st.caption(f"**Entendi:** {html.escape(understood)}" if understood
+                   else "Não encontrei filtros no pedido; mostrando todos os imóveis.")
+        if result["unmet"]:
+            st.caption("**Sem filtro para:** " + html.escape(", ".join(result["unmet"])))
+
     def create_context_switch(self):
         """The city and buy/rent in use, and a way to change them"""
         city, business_type = st.session_state.city, st.session_state.business_type
@@ -574,10 +711,8 @@ class App:
             )
             if st.button("Trocar", type="primary", width="stretch",
                          disabled=(new_city, new_business) == (city, business_type)):
-                st.session_state.city = new_city
-                st.session_state.business_type = new_business
                 # A new city or business starts with no filters
-                st.query_params.from_dict({
+                apply_link_filters({
                     "cidade": {v: k for k, v in CITY_PARAMS.items()}[new_city],
                     "negocio": {v: k for k, v in BUSINESS_PARAMS.items()}[new_business],
                 })
