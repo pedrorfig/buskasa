@@ -42,7 +42,7 @@
 
 ### Open
 - **Phase 6, natural-language filter** (on the branch): a box at the top of the sidebar, "Descreva o que você procura". Claude turns the sentence into the link filters (structured output with the city's own neighbourhoods and street types as choices; never SQL). The sidebar then shows them, with "Entendi: …" and "Sem filtro para: …" for wishes no filter covers (e.g. "perto do metrô").
-  - Cost limits: answers cached 30 days in `nl_filter_queries` by normalized text, city and business (a repeat costs nothing); at most 10 new sentences per session, 30 per signed-in user a day and 200 a day overall (secrets `NL_FILTER_MAX_*`). Model in `NL_FILTER_MODEL`.
+  - Cost limits: answers cached 30 days in `nl_filter_queries` by normalized text, city and business (a repeat costs nothing); at most 10 new sentences per session, 30 per signed-in user a day and 200 a day overall (secrets `NL_FILTER_MAX_*`). Claude Haiku 5.5 by default, under US$ 0.001 per new sentence (about US$ 0.12 a day at the 200 cap); another model can be set in `NL_FILTER_MODEL`.
   - Needs the `ANTHROPIC_API_KEY` secret in the Streamlit app, plus migration `20261223_nl_filter.sql`. Without the key the box doesn't show.
   - Sidebar filters now take a version in their keys, so new link filters (from a sentence or a city switch) always show in the widgets.
 - Otherwise nothing open. Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).

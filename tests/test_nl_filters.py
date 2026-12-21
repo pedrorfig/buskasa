@@ -85,16 +85,26 @@ def test_the_link_words_pick_the_same_listings_as_the_sidebar():
     assert list(listings.index[filters.matches(listings, params)]) == ["a"]
 
 
-def test_the_request_holds_claude_to_the_schema_with_a_refusal_fallback():
+def test_the_request_holds_claude_to_the_schema():
     client = FakeClient(answer(quartos_min=2))
     found = nl_filters.ask_claude("2 quartos", "São Paulo", "SALE", NEIGHBORHOODS,
-                                  LOCATION_TYPES, "claude-opus-5-6", client)
+                                  LOCATION_TYPES, nl_filters.DEFAULT_MODEL, client)
     assert found["quartos_min"] == 2
     request = client.requests[0]
+    assert request["model"] == "claude-haiku-5-5"
     assert request["output_config"]["format"]["type"] == "json_schema"
+    # Haiku has no refusal fallback to ask for
+    assert "fallbacks" not in request and "betas" not in request
+    assert "comprar em São Paulo" in request["messages"][0]["content"]
+
+
+def test_models_that_allow_it_ask_for_a_refusal_fallback():
+    client = FakeClient(answer(quartos_min=2))
+    nl_filters.ask_claude("2 quartos", "São Paulo", "SALE", NEIGHBORHOODS,
+                          LOCATION_TYPES, "claude-opus-5-6", client)
+    request = client.requests[0]
     assert request["fallbacks"] == "default"
     assert "server-side-fallback-2026-07-01" in request["betas"]
-    assert "comprar em São Paulo" in request["messages"][0]["content"]
 
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens", "schema_enforcement_failed"])

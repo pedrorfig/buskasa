@@ -26,7 +26,10 @@ from src import filters
 logger = logging.getLogger(__name__)
 
 # Model and limits can be changed in the app's secrets or environment
-DEFAULT_MODEL = "claude-opus-5-6"
+DEFAULT_MODEL = "claude-haiku-5-5"
+# Models the API can rerun on a substitute when they decline (Haiku can't)
+FALLBACK_MODEL_PREFIXES = ("claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5-6",
+                           "claude-fable-5", "claude-mythos-5")
 # Calls to Claude (cache hits don't count): one browser session, one
 # signed-in user per day, and the whole app per day
 MAX_PER_SESSION = 10
@@ -214,6 +217,16 @@ def to_params(answer, neighborhoods, location_types):
     return params, unmet
 
 
+def fallback_options(model):
+    """
+    If the model declines, the API runs the request on Anthropic's recommended
+    substitute instead of returning the refusal, where the model allows it
+    """
+    if not model.startswith(FALLBACK_MODEL_PREFIXES):
+        return {}
+    return {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+
+
 def ask_claude(query, city, business_type, neighborhoods, location_types, model, client=None):
     """One call to Claude. Returns the answer as a dict, or raises InterpretError."""
     import anthropic
@@ -237,10 +250,7 @@ def ask_claude(query, city, business_type, neighborhoods, location_types, model,
                 "format": {"type": "json_schema",
                            "schema": schema(neighborhoods, location_types)},
             },
-            # If the model declines, the API runs the request on Anthropic's
-            # recommended substitute instead of returning the refusal
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            **fallback_options(model),
         )
     except anthropic.RateLimitError as error:
         raise InterpretError("busy") from error
