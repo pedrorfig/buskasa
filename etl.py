@@ -431,7 +431,7 @@ def main(argv=None):
     succeeded_cities = set()
 
     def summarise(search_id, outcome, stats, started_at):
-        summary.append({
+        row = {
             "run_id": os.getenv("GITHUB_RUN_ID"),
             "search_id": search_id,
             "neighborhood_filter": ", ".join(args.neighborhood or []) or None,
@@ -439,7 +439,11 @@ def main(argv=None):
             "finished_at": datetime.now(timezone.utc),
             "outcome": outcome,
             **asdict(stats),
-        })
+        }
+        summary.append(row)
+        # Recorded as each search ends, so a run stopped part way (by the
+        # job's time limit) still shows what it did and how long it took
+        record_runs([row])
 
     for index, search in enumerate(searches):
         logger.info(f"Running search {search['id']}")
@@ -507,7 +511,6 @@ def main(argv=None):
     logger.info("Summary:")
     for search_id, outcome in results.items():
         logger.info(f"\t{search_id}: {outcome}")
-    record_runs(summary)
     # Shown on the workflow run's page
     step_summary = os.getenv("GITHUB_STEP_SUMMARY")
     if step_summary and summary:

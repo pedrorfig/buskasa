@@ -57,3 +57,23 @@ def test_run_summary_is_a_markdown_table():
     assert lines[0].startswith("| search_id | outcome | minutes | neighborhoods")
     assert lines[2] == "| rj | ok | 12.0 | 2 | 0 | 100 | 3 | 90 | 10 | 4 |"
     assert stats.parsed == 97
+
+
+def test_each_search_is_recorded_as_it_ends(monkeypatch):
+    # A run stopped part way, as by the job's time limit, keeps the rows of
+    # the searches it finished
+    recorded = []
+    monkeypatch.setattr(etl, "load_searches", lambda config, only: ({}, SEARCHES))
+    monkeypatch.setattr(etl, "load_source_neighborhoods", lambda config, source: {})
+    monkeypatch.setattr(etl, "source_neighborhoods", lambda *a: [])
+    monkeypatch.setattr(etl, "record_runs", lambda rows: recorded.extend(rows))
+
+    def run_search(search, *args):
+        if search["id"] == "rj-apartment-sale":
+            raise KeyboardInterrupt  # stopped here
+        return 10
+
+    monkeypatch.setattr(etl, "run_search", run_search)
+    with pytest.raises(KeyboardInterrupt):
+        etl.main([])
+    assert [(r["search_id"], r["outcome"]) for r in recorded] == [("sp-apartment-sale", "ok")]

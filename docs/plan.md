@@ -48,6 +48,7 @@
 - **Full run after #10** (48839843546, Dec 11): the first job was blocked by Cloudflare, the retry ran all 6 searches in 1h52, no 429, nothing cut off by the cap. Every SP row was rewritten once, after the hash changes.
 - **Pinheiros with QuintoAndar** (49070358947, Dec 13): 804 of 1,788 QuintoAndar sale apartments linked to a ZAP twin. Found the sale/rental id clash fixed in #23.
 - **SP apartments for sale, all 36 neighbourhoods** (49199230842, Dec 14): 55 min, green, retry skipped, no 429, nothing cut off. ZAP: 86,563 scraped, 40,179 saved, 7,658 written (19%), 1,960 deactivated, 43 parse failures (all our own checks). QuintoAndar Pinheiros: 1,815 saved, 443 written, 842 linked to ZAP. 67 SP sale outliers flagged. ZIP lookups were refused from the second minute (fixed by #26).
+- **Full run Dec 21** (50824542831): stopped by the job's 3-hour limit at 17:39, with Rio apartments for sale part done and Rio rentals not started, so the closing steps (groupings, outliers, registry gaps, purge) and the first alerts did not run. The sale searches took about twice as long as on Dec 15 (SP apartments ~88 min against 47, RJ 30+ min against 18), while the rentals were unchanged. The database's slowest queries add up to minutes, so the time went to network calls (ZAP pages, Overpass, Mapbox, ViaCEP). The limit is now 330 minutes, and each search's `etl_runs` row is written as it ends, so a stopped run still shows its timings.
 - **Database** (Dec 11): `fact_listings` 249 MB, 207k rows (about 80k active).
 
 ### Known quirks, not fixed
@@ -99,10 +100,11 @@
   - Searches saved before #39 keep alerts off until their bell is turned on.
 
 ## Next
-1. **Monday's full run (Dec 21), the first with alerts:**
+1. **A full run by hand after the time-limit fix** (Dec 21's was stopped), the first with alerts:
    - the `alerts` job's counts (searches, emails, failed, deferred) and the email in the inbox of a search with its bell on;
    - the steady-state check: `written` stays a small share of `saved`; watch `n_dead_tup`, table size and the Supabase Disk IO graph;
-   - Loft and QuintoAndar Pinheiros numbers in `etl_runs`, and no "ZIP code lookups failed" in the log.
+   - Loft and QuintoAndar Pinheiros numbers in `etl_runs`, and no "ZIP code lookups failed" in the log;
+   - each search's time in `etl_runs`. If the sale searches stay twice as slow, find where the time goes (the 429 waits and the map and ZIP lookups are not counted yet). If a run nears 5 hours, run São Paulo and Rio as parallel jobs: each runner has its own address, so ZAP's rate limit applies to each separately.
 2. **Negotiation levels** after a few runs of price history: how many deals reach "Médio" and "Alto" once price cuts show.
 3. **Small data fixes:** a one-off backfill of the estimated-number flag for the 25,909 rows saved before #8; a street-level registry fallback for QuintoAndar and Loft listings.
 4. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time. Then Lopes, restricted to listings in the searched neighbourhood.

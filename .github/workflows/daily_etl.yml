@@ -32,7 +32,10 @@ env:
 jobs:
   etl:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # GitHub stops a job after 6 hours at most. A full run took about 2h30 by
+    # mid-December and 3h+ on Dec 21 (sale searches twice as slow), so 3 hours
+    # was too tight; this leaves room for the closing steps and the alerts
+    timeout-minutes: 330
     outputs:
       # Whether any search failed or was blocked, for the retry job
       failed: ${{ steps.scrape.outcome == 'failure' }}
@@ -90,7 +93,7 @@ jobs:
     needs: etl
     if: needs.etl.outputs.failed == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 330
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
