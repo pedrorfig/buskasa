@@ -16,17 +16,25 @@ address_points:
 
 # Neighbourhoods also searched on QuintoAndar, after ZAP, by every search
 # that covers them. Being rolled out a batch at a time, the largest first
-# (Dec 22: the five São Paulo neighbourhoods with most ZAP listings after
-# Pinheiros). A neighbourhood a source fails on is skipped with a warning
-# on the run's page; the others still run.
+# (Dec 22: the eleven São Paulo neighbourhoods with most ZAP listings after
+# Pinheiros, in two batches). A neighbourhood a source fails on is skipped
+# with a warning on the run's page; the others still run.
 quintoandar:
   neighborhoods: &extra_source_neighborhoods
     - Pinheiros
+    # First batch
     - Vila Mariana
     - Perdizes
     - Jardim Paulista
     - Bela Vista
     - Ipiranga
+    # Second batch
+    - Vila Olímpia
+    - Vila Clementino
+    - Campo Belo
+    - Itaim Bibi
+    - Consolação
+    - Cerqueira César
 
 # Neighbourhoods also searched on Loft, after ZAP and QuintoAndar, likewise
 loft:
