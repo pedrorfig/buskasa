@@ -42,6 +42,7 @@
   - **Cards:** cleaner, with the deal details under "Por que é um bom negócio?".
 
 ### Open
+- **Portal filter** (on the branch): "Anunciado no" under "Onde" (ZAP, QuintoAndar, Loft; `?portal=zap|quintoandar|loft`), shown only where the city's deals come from more than one portal (São Paulo for now). A home on several portals is shown once, as one of its ads, and kept when any of its portals is chosen: the deals query now lists each home's portals (its own and its active twins'). Saved searches and alerts apply it too.
 - **`ANTHROPIC_API_KEY`** in the Streamlit app's secrets, to turn on the sentence search (#43). A monthly spend limit on the key in the Claude Console is a good guard.
 - **Loft São Paulo apartments for sale failed** in the Dec 21 run (the other three Loft searches worked). The reason is only in the retry job's log.
 - Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).

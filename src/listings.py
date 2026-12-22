@@ -39,6 +39,13 @@ def deals(conn, business_type, city):
             WHERE duplicate_of IS NOT NULL AND is_active
             ORDER BY duplicate_of, price
         ),
+        -- Every other portal the home is on, for the portal filter
+        twin_portals AS (
+            SELECT duplicate_of, array_agg(DISTINCT source) AS twin_sources
+            FROM fact_listings
+            WHERE duplicate_of IS NOT NULL AND is_active
+            GROUP BY duplicate_of
+        ),
         -- The highest price each listing was seen at, for those whose
         -- price has changed (see the negotiation filter)
         price_history AS (
@@ -54,13 +61,14 @@ def deals(conn, business_type, city):
             l.latitude, l.longitude, l.link, l.url, l.photo_url, l.source,
             l.street_address, l.street_number, l.street_number_is_estimated, l.zip_code,
             m.neighborhood_median_price_per_area, tw.twin_url, tw.twin_source,
-            tw.twin_price, l.listing_date, l.first_seen_at, l.n_ads, l.highest_ad_price,
+            tw.twin_price, tp.twin_sources, l.listing_date, l.first_seen_at, l.n_ads, l.highest_ad_price,
             ph.highest_price, r.gap_pct AS registry_gap_pct, r.level AS registry_level
         FROM fact_listings l
         LEFT JOIN medians m
             ON m.neighborhood = l.neighborhood
             AND m.is_home = (l.unit_type = ANY(%(homes)s))
         LEFT JOIN twins tw ON tw.duplicate_of = l.listing_id
+        LEFT JOIN twin_portals tp ON tp.duplicate_of = l.listing_id
         LEFT JOIN price_history ph ON ph.listing_id = l.listing_id
         LEFT JOIN fact_listing_registry r ON r.listing_id = l.listing_id
         WHERE l.price_per_area_in_first_quartile = True
@@ -92,6 +100,13 @@ def deals(conn, business_type, city):
             "homes": list(UNIT_TYPE_FAMILIES["HOME"]),
         },
     )
+    # Every portal the home is on: its own ad's, then its twins'
+    listings["portals"] = [
+        [source, *sorted(set(twins) - {source})] if isinstance(twins, (list, tuple))
+        else [source]
+        for source, twins in zip(listings["source"], listings["twin_sources"])
+    ]
+    listings = listings.drop(columns="twin_sources")
     # How far below its neighbourhood's median R$/m² each listing is, in %
     listings["below_median_pct"] = (
         (1 - listings["price_per_area"] / listings["neighborhood_median_price_per_area"]) * 100
