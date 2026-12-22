@@ -19,8 +19,10 @@ load_dotenv()
 
 from src import extract, registry, transform  # noqa: E402
 from src.classes import ScraperBlockedError, ZapItem, ZapNeighborhood  # noqa: E402
-from src.loft import LoftItem, LoftNeighborhood  # noqa: E402
-from src.quintoandar import QuintoAndarItem, QuintoAndarNeighborhood  # noqa: E402
+from src.loft import LoftBlockedError, LoftItem, LoftNeighborhood  # noqa: E402
+from src.quintoandar import (  # noqa: E402
+    QuintoAndarBlockedError, QuintoAndarItem, QuintoAndarNeighborhood,
+)
 from src.database import db_manager  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
@@ -46,6 +48,23 @@ class SearchStats:
     @property
     def parsed(self):
         return self.scraped - self.parse_failed
+
+
+def annotate(level, message):
+    """
+    A GitHub annotation (level: warning or error), shown on the run's page
+    and readable through the API, unlike the log. Errors only, never
+    listing data: the repository is public.
+    """
+    if not os.getenv("GITHUB_ACTIONS"):
+        return
+    one_line = " ".join(str(message).split())[:300]
+    print(f"::{level}::{one_line}", flush=True)
+
+
+def error_text(error):
+    """An exception as one short line, for the annotations"""
+    return f"{type(error).__name__}: {error}"
 
 
 def describe_shape(value, depth=0, max_depth=5):
@@ -172,6 +191,9 @@ def search_limits(search, defaults):
     return min_area, min_price, max_price
 
 
+# A source refusing this machine: its other neighbourhoods would be refused too
+SOURCE_BLOCKED_ERRORS = (LoftBlockedError, QuintoAndarBlockedError)
+
 # Sources searched after ZAP, in this order, for the neighbourhoods listed
 # under their key in the config: (search class, item class, name in the logs)
 EXTRA_SOURCES = {
@@ -254,12 +276,25 @@ def run_source(source, search, defaults, neighborhoods, stats):
         int: Number of listings parsed, before any cleaning
     """
     min_area, min_price, max_price = search_limits(search, defaults)
-    n_parsed = 0
+    name = EXTRA_SOURCES[source][2]
+    n_parsed, failed = 0, []
     for neighborhood in neighborhoods:
-        logger.info(f"Getting {EXTRA_SOURCES[source][2]} listings from neighborhood {neighborhood}")
-        n_parsed += scrape_source_neighborhood(
-            source, search, neighborhood, min_area, min_price, max_price, stats
-        )
+        logger.info(f"Getting {name} listings from neighborhood {neighborhood}")
+        try:
+            n_parsed += scrape_source_neighborhood(
+                source, search, neighborhood, min_area, min_price, max_price, stats
+            )
+        except SOURCE_BLOCKED_ERRORS:
+            # Every later request to the source would be refused as well
+            raise
+        except Exception as error:
+            # One neighbourhood the source doesn't know (a name its pages
+            # spell otherwise) must not cost the others
+            logger.exception(f"{name} search of {neighborhood} failed")
+            annotate("warning", f"{search['id']}-{source}, {neighborhood}: {error_text(error)}")
+            failed.append(error)
+    if failed and len(failed) == len(neighborhoods):
+        raise failed[-1]
     return n_parsed
 
 
@@ -458,8 +493,9 @@ def main(argv=None):
                 results[blocked["id"]] = "blocked"
             summarise(search["id"], "blocked", stats, started_at)
             break
-        except Exception:
+        except Exception as error:
             logger.exception(f"Search {search['id']} failed")
+            annotate("error", f"Search {search['id']} failed: {error_text(error)}")
             results[search["id"]] = "failed"
             summarise(search["id"], "failed", stats, started_at)
         else:
@@ -484,8 +520,9 @@ def main(argv=None):
             stats = SearchStats()
             try:
                 n_parsed = run_source(source, search, defaults, neighborhoods, stats)
-            except Exception:
+            except Exception as error:
                 logger.exception(f"Search {source_id} failed")
+                annotate("warning", f"Search {source_id} failed: {error_text(error)}")
                 summarise(source_id, "failed", stats, started_at)
             else:
                 summarise(source_id, "ok" if n_parsed else "no listings", stats, started_at)

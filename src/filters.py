@@ -10,6 +10,7 @@ those with a blank value included.
 import pandas as pd
 
 from src import negotiation
+from src.cross_source import PORTAL_NAMES
 from src.unit_types import UNIT_TYPE_FAMILIES
 
 # What a link may say in its query string, as ?cidade=...&negocio=...
@@ -30,6 +31,8 @@ MOVEMENT_PARAMS = {
     "movimentado": "Movimentado",
     "agitado": "Agitado",
 }
+# Link word -> portal name; the words are the sources' own keys
+PORTAL_PARAMS = PORTAL_NAMES
 # Link word -> the lowest negotiation level shown
 NEGOTIATION_PARAMS = {"medio": negotiation.MEDIUM, "alto": negotiation.HIGH}
 
@@ -91,6 +94,11 @@ def matches(listings, params):
         keep &= listings["n_nearby_bus_lanes_grouped"].isin(movement)
     if "sim" in values(params, "reformado"):
         keep &= listings["is_remodeled"] == True  # noqa: E712 (NULL counts as no)
+    # A home on several portals is shown once, as one of its ads; it is
+    # kept when any of its portals is chosen
+    portals = {w for w in values(params, "portal") if w in PORTAL_PARAMS}
+    if portals:
+        keep &= listings["portals"].map(lambda on: bool(portals.intersection(on)))
     level = NEGOTIATION_PARAMS.get(next(iter(values(params, "negociacao")), None))
     if level:
         keep &= listings["negotiation_points"] >= negotiation.LEVEL_POINTS[level]

@@ -1,12 +1,13 @@
 # Buskasa: plan for a more professional, reliable app (at the same running cost)
 
-## Progress (as of 2026-12-20)
+## Progress (as of 2026-12-22)
 
 ### Done and merged
 
 **Phase 0–1: ETL running again, disk IO cut**
 - **#1:** setup-python@v6 with Python 3.12, `config/searches.yaml`, requirements split into app and ETL, scraper fixed for ZAP's new format, app cache expires after 6h.
 - **#2:** upserts with a content hash (unchanged listings write nothing), soft deletes plus a purge after 60 days, groupings written once per city and only where changed, indexes, a retry job on a fresh runner after a Cloudflare block, keep-alive and CI test workflows.
+- **#44: stale listings deactivated through the index.** `remove_stale_listings` matched neighbourhood, business type and city with `ilike`, which no index serves, so each call read the whole `fact_listings` table (about 17 MB from disk and 16 s per neighbourhood). From Dec 10 to Dec 21 that one step was 16.7 GB of the database's 27.6 GB of disk reads and 4.3 hours of query time, and it drained Supabase's disk IO budget (warning email Dec 21). The 273 MB table no longer fits in the 224 MB memory cache, so a full read goes to disk. Exact matches use `fact_listings_neighborhood_business_city_idx` and find the same rows, since saved rows carry the search's own spelling.
 - **One-off cleanup:** 86,097 listings not seen since the new code went live were deactivated, 21,462 of them shown in the app.
 
 **Phase 2: scraper robustness**
@@ -41,11 +42,16 @@
   - **Cards:** cleaner, with the deal details under "Por que é um bom negócio?".
 
 ### Open
-- **Phase 6, natural-language filter** (on the branch): a box at the top of the sidebar, "Descreva o que você procura". Claude turns the sentence into the link filters (structured output with the city's own neighbourhoods and street types as choices; never SQL). The sidebar then shows them, with "Entendi: …" and "Sem filtro para: …" for wishes no filter covers (e.g. "perto do metrô").
-  - Cost limits: answers cached 30 days in `nl_filter_queries` by normalized text, city and business (a repeat costs nothing); at most 10 new sentences per session, 30 per signed-in user a day and 200 a day overall (secrets `NL_FILTER_MAX_*`). Claude Haiku 5.5 by default, under US$ 0.001 per new sentence (about US$ 0.12 a day at the 200 cap); another model can be set in `NL_FILTER_MODEL`.
-  - Needs the `ANTHROPIC_API_KEY` secret in the Streamlit app, plus migration `20261223_nl_filter.sql`. Without the key the box doesn't show.
-  - Sidebar filters now take a version in their keys, so new link filters (from a sentence or a city switch) always show in the widgets.
-- Otherwise nothing open. Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).
+- **Portal filter** (on the branch): "Anunciado no" under "Onde" (ZAP, QuintoAndar, Loft; `?portal=zap|quintoandar|loft`), shown only where the city's deals come from more than one portal (São Paulo for now). A home on several portals is shown once, as one of its ads, and kept when any of its portals is chosen: the deals query now lists each home's portals (its own and its active twins'). Saved searches and alerts apply it too.
+- **`ANTHROPIC_API_KEY`** in the Streamlit app's secrets, to turn on the sentence search (#43). A monthly spend limit on the key in the Claude Console is a good guard.
+- **Loft São Paulo apartments for sale failed** in the Dec 21 run (the other three Loft searches worked). The reason is only in the retry job's log.
+- Delete the `BRASIL_ABERTO_API_KEY_FREE` secret if it is still there (unused since #26).
+
+### Phase 6: natural-language filter (#43, merged; migration applied Dec 21)
+- A box at the top of the sidebar, "Descreva o que você procura" (`src/nl_filters.py`). Claude turns the sentence into the link filters with structured output whose choices are the city's own neighbourhoods and street types. The answer is checked again and only link words reach the app, never SQL. The sidebar then shows the filters, with "Entendi: …" and "Sem filtro para: …" for wishes no filter covers (e.g. "perto do metrô"). A sentence naming the other city or buy/rent switches to it and drops the neighbourhoods.
+- **Cost:** Claude Haiku 5.5 by default, under US$ 0.001 per new sentence; another model can be set in `NL_FILTER_MODEL` (models that allow it get a refusal fallback). Answers are cached 30 days in `nl_filter_queries`, keyed by a hash of the normalized text, city, business and model (the sentence itself is not kept), so a repeat costs nothing. At most 10 new sentences per session, 30 per signed-in user a day and 200 a day overall (secrets `NL_FILTER_MAX_*`): at most about US$ 0.12 a day.
+- Without `ANTHROPIC_API_KEY` the box doesn't show.
+- Sidebar filter widgets now carry a version in their keys, so filters set from a sentence or a city switch always show in the widgets (the bedroom pills and price slider kept their old values before).
 
 ### Runs
 - **First full run** (48670741504): 1h15, 51k saved, 38k deactivated.
@@ -53,13 +59,19 @@
 - **Pinheiros with QuintoAndar** (49070358947, Dec 13): 804 of 1,788 QuintoAndar sale apartments linked to a ZAP twin. Found the sale/rental id clash fixed in #23.
 - **SP apartments for sale, all 36 neighbourhoods** (49199230842, Dec 14): 55 min, green, retry skipped, no 429, nothing cut off. ZAP: 86,563 scraped, 40,179 saved, 7,658 written (19%), 1,960 deactivated, 43 parse failures (all our own checks). QuintoAndar Pinheiros: 1,815 saved, 443 written, 842 linked to ZAP. 67 SP sale outliers flagged. ZIP lookups were refused from the second minute (fixed by #26).
 - **Full run Dec 21** (50824542831): stopped by the job's 3-hour limit at 17:39, with Rio apartments for sale part done and Rio rentals not started, so the closing steps (groupings, outliers, registry gaps, purge) and the first alerts did not run. The sale searches took about twice as long as on Dec 15 (SP apartments ~88 min against 47, RJ 30+ min against 18), while the rentals were unchanged. The database's slowest queries add up to minutes, so the time went to network calls (ZAP pages, Overpass, Mapbox, ViaCEP). The limit is now 330 minutes, and each search's `etl_runs` row is written as it ends, so a stopped run still shows its timings.
-- **Database** (Dec 11): `fact_listings` 249 MB, 207k rows (about 80k active).
+- **Full run Dec 21, by hand** (50891448579, after the time-limit fix #42): green. The first runner was blocked by Cloudflare after 6 s; the retry ran all 15 searches in 2h21 (20:26–22:47 UTC), then the alerts job sent the first real alert email.
+  - Times back to normal: SP apartments for sale 54 min (88 in the stopped run), rentals 25, houses 16 and 11, RJ apartments for sale 18, rentals 5; QuintoAndar and Loft 2 min or less each.
+  - Written was 10–40% of saved (SP apartments for sale: 40,646 saved, 5,970 written, 944 deactivated). Nothing cut off by the cap; 76 parse failures in all.
+  - Loft São Paulo apartments for sale failed (see Open).
+  - Supabase warned that the disk IO budget was running low; the cause was the stale-listings step, fixed by #44.
+- **Database** (Dec 21): `fact_listings` 273 MB, 227k rows (about 81k active); the whole database 377 MB, against 224 MB of memory cache.
 
 ### Known quirks, not fixed
 - ZAP listings offered for both rent and sale share one `listing_id`, so whichever search runs last owns the row.
 - About 25–50 listings a run fail our own checks: more than 10 parking spaces, usable area over total area, no price.
 - Agencies reuse ZAP ads for other homes. A reused ad is corrected only at the next weekly run.
 - Flats and penthouses are still searched for, but ZAP now labels them all `APARTMENT`.
+- **Greenery and bus-lane groups flip between runs.** They rank every active listing in the city with `NTILE`, and many listings share a value (in São Paulo 54 distinct bus-lane counts and 130 greenery values for 65k listings), so ties are split between groups arbitrarily: listings with no nearby bus lane are both "Muito calmo" and "Calmo". About 17,000 rows a city are rewritten each run (about 1 GB of writes since Dec 10). Grouping by value would stop that, but the groups would no longer be even (SP "Muito calmo" would hold 45%, every listing with no bus lane). Left as it is for now (Dec 22, the user's call).
 - `extract.get_neighborhoods_from_city_and_state` still uses the BrasilAberto paid key; it only runs for a search without a neighbourhood list (none now).
 
 ### Phase 5: negotiation and registered sales (São Paulo)
@@ -104,15 +116,16 @@
   - Searches saved before #39 keep alerts off until their bell is turned on.
 
 ## Next
-1. **A full run by hand after the time-limit fix** (Dec 21's was stopped), the first with alerts:
-   - the `alerts` job's counts (searches, emails, failed, deferred) and the email in the inbox of a search with its bell on;
-   - the steady-state check: `written` stays a small share of `saved`; watch `n_dead_tup`, table size and the Supabase Disk IO graph;
-   - Loft and QuintoAndar Pinheiros numbers in `etl_runs`, and no "ZIP code lookups failed" in the log;
-   - each search's time in `etl_runs`. If the sale searches stay twice as slow, find where the time goes (the 429 waits and the map and ZIP lookups are not counted yet). If a run nears 5 hours, run São Paulo and Rio as parallel jobs: each runner has its own address, so ZAP's rate limit applies to each separately.
-2. **Negotiation levels** after a few runs of price history: how many deals reach "Médio" and "Alto" once price cuts show.
-3. **Small data fixes:** a one-off backfill of the estimated-number flag for the 25,909 rows saved before #8; a street-level registry fallback for QuintoAndar and Loft listings.
-4. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time. Then Lopes, restricted to listings in the searched neighbourhood.
-5. **Phase 5, natural light score.**
+1. **Monday's run (Dec 28), the first with #44:**
+   - the Supabase Disk IO graph against Dec 21's, and the stale-listings step's reads in `pg_stat_statements`;
+   - each search's time in `etl_runs` (the sale searches should be faster: each neighbourhood waited about 16 s on that step);
+   - `written` stays a small share of `saved`; `n_dead_tup` and table size;
+   - the alerts job's counts, and whether Loft São Paulo apartments for sale works again.
+2. **Fix the Loft sale search** once its error is known from the log.
+3. **Negotiation levels** after a few runs of price history: how many deals reach "Médio" and "Alto" once price cuts show.
+4. **Small data fixes:** a one-off backfill of the estimated-number flag for the 25,909 rows saved before #8; a street-level registry fallback for QuintoAndar and Loft listings.
+5. **More neighbourhoods on QuintoAndar and Loft**, one batch at a time. Two batches on the branch (Dec 22), the eleven São Paulo neighbourhoods with most ZAP listings after Pinheiros: Vila Mariana, Perdizes, Jardim Paulista, Bela Vista and Ipiranga, then Vila Olímpia, Vila Clementino, Campo Belo, Itaim Bibi, Consolação and Cerqueira César; about an hour more a run in all. Next candidates: Vila Nova Conceição, Cambuci, Aclimação, Paraíso, Santa Cecília, Moema. Adding all 36 at once could add 3–4 hours. A neighbourhood a source fails on (e.g. a name Loft spells otherwise) is now skipped with a warning annotation, and the others still run; every failed search also leaves an annotation with its error, readable through the API (the log isn't). Check each neighbourhood's numbers after the run, then the next batch. Then Lopes, restricted to listings in the searched neighbourhood.
+6. **Phase 5, natural light score.**
 
 ## Context
 Buskasa is a Streamlit app (`streamlit_app.py`, `src/app_classes.py`) that reads from Supabase Postgres. A weekly GitHub Actions ETL (`etl.py`, `src/classes.py`) fills the database. It scrapes ZAP Imóveis's `glue-api`, adds greenery data (Mapbox satellite + Overpass parks) and traffic data (Overpass bus routes), then keeps the cheapest quartile by R$/m².

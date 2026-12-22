@@ -464,6 +464,23 @@ class App:
                         default=link_choices("local", location_type_options),
                     )
                     link["local"] = location_type
+                    # Only where the city's deals come from more than one
+                    portal_options = [
+                        name for word, name in filters.PORTAL_PARAMS.items()
+                        if self.data["portals"].map(lambda on, w=word: w in on).any()
+                    ]
+                    if len(portal_options) > 1:
+                        portals = st.pills(
+                            "Anunciado no",
+                            options=portal_options,
+                            selection_mode="multi",
+                            default=link_choices(
+                                "portal", portal_options, filters.PORTAL_PARAMS
+                            ),
+                            help="Um imóvel anunciado em vários portais aparece uma vez "
+                                 "só, e conta para cada um deles.",
+                        )
+                        link["portal"] = words_for(portals, filters.PORTAL_PARAMS)
 
                 with st.expander("O imóvel", expanded=True, icon=":material/home:"):
                     unit_type = st.pills(
