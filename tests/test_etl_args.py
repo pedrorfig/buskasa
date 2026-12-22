@@ -77,3 +77,56 @@ def test_each_search_is_recorded_as_it_ends(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         etl.main([])
     assert [(r["search_id"], r["outcome"]) for r in recorded] == [("sp-apartment-sale", "ok")]
+
+
+DEFAULTS = {"min_area": 30, "min_price": 200_000, "max_price": 2_000_000}
+SP_SALE = {"id": "sp-apartment-sale", "business_type": "SALE"}
+
+
+def test_a_neighbourhood_a_source_fails_on_does_not_cost_the_others(monkeypatch):
+    done = []
+
+    def scrape(source, search, neighborhood, *args):
+        if neighborhood == "Bela Vista":
+            raise ValueError("Loft's page carries no search data")
+        done.append(neighborhood)
+        return 5
+
+    monkeypatch.setattr(etl, "scrape_source_neighborhood", scrape)
+    stats = etl.SearchStats()
+    n = etl.run_source("loft", SP_SALE, DEFAULTS, ["Pinheiros", "Bela Vista", "Perdizes"], stats)
+    assert n == 10
+    assert done == ["Pinheiros", "Perdizes"]
+
+
+def test_a_source_search_fails_when_every_neighbourhood_does(monkeypatch):
+    def scrape(*args):
+        raise ValueError("no search data")
+
+    monkeypatch.setattr(etl, "scrape_source_neighborhood", scrape)
+    with pytest.raises(ValueError):
+        etl.run_source("loft", SP_SALE, DEFAULTS, ["Pinheiros", "Perdizes"], etl.SearchStats())
+
+
+def test_a_block_stops_the_source_at_once(monkeypatch):
+    done = []
+
+    def scrape(source, search, neighborhood, *args):
+        done.append(neighborhood)
+        raise etl.LoftBlockedError("Loft answered HTTP 403")
+
+    monkeypatch.setattr(etl, "scrape_source_neighborhood", scrape)
+    with pytest.raises(etl.LoftBlockedError):
+        etl.run_source("loft", SP_SALE, DEFAULTS, ["Pinheiros", "Perdizes"], etl.SearchStats())
+    assert done == ["Pinheiros"]
+
+
+def test_failures_become_annotations_on_github_only(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    etl.annotate("warning", "x")
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    etl.annotate("warning", "Search a failed:\n" + "x" * 400)
+    out = capsys.readouterr().out
+    assert out.startswith("::warning::Search a failed: x")
+    assert len(out.strip()) == len("::warning::") + 300
